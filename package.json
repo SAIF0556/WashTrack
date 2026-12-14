@@ -1,6 +1,12 @@
 {
-  "name": "laundry-app",
+  "name": "washtrack",
   "version": "1.0.0",
+  "description": "Offline-first React Native and Expo app for managing laundry intake, pricing, customer records, and return tracking.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/SAIF0556/WashTrack.git"
+  },
+  "license": "MIT",
   "main": "index.js",
   "scripts": {
     "start": "expo start",
@@ -9,10 +15,19 @@
     "web": "expo start --web"
   },
   "dependencies": {
+    "@expo/vector-icons": "^15.0.3",
+    "@react-native-community/datetimepicker": "8.4.4",
+    "@react-navigation/native": "^7.2.4",
+    "@react-navigation/native-stack": "^7.14.14",
     "expo": "~54.0.33",
+    "expo-sqlite": "~16.0.10",
     "expo-status-bar": "~3.0.9",
     "react": "19.1.0",
-    "react-native": "0.81.5"
+    "react-native": "0.81.5",
+    "react-native-get-random-values": "^2.0.0",
+    "react-native-safe-area-context": "~5.6.0",
+    "react-native-screens": "~4.16.0",
+    "uuid": "^14.0.0"
   },
   "private": true
 }

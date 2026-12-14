@@ -31,7 +31,18 @@ yarn-error.*
 *.pem
 
 # local env files
-.env*.local
+.env
+.env.*
+!.env.example
+
+# local databases
+*.db
+*.sqlite
+*.sqlite3
+
+# OS / editor
+Thumbs.db
+.vscode/
 
 # typescript
 *.tsbuildinfo

@@ -1,8 +1,10 @@
 {
   "expo": {
-    "name": "laundry-app",
-    "slug": "laundry-app",
+    "name": "WashTrack",
+    "slug": "washtrack",
+    "scheme": "washtrack",
     "version": "1.0.0",
+    "description": "Offline-first laundry collection, pricing, and delivery tracking app.",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -24,6 +26,10 @@
     },
     "web": {
       "favicon": "./assets/favicon.png"
-    }
+    },
+    "plugins": [
+      "expo-sqlite",
+      "@react-native-community/datetimepicker"
+    ]
   }
 }
