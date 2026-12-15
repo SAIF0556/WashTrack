@@ -1,20 +1,24 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { View, Text, StyleSheet, ScrollView, Switch, ActivityIndicator, Alert } from 'react-native';
 import { colors, typography } from '../theme';
 import Card from '../components/Card';
-import { getLaundryOrderById, updateLaundryOrderStatus } from '../database/queries';
+import Button from '../components/Button';
+import {
+  deleteLaundryOrder,
+  getLaundryOrderById,
+  recordHisabPayment,
+  updateLaundryOrderStatus,
+} from '../database/queries';
+import { useAuth } from '../context/AuthContext';
 
 export default function OrderDetailScreen({ route, navigation }) {
   const { orderId } = route.params;
+  const { isOnline, isCloudConnected, syncNow, refreshLocalMeta } = useAuth();
   const [order, setOrder] = useState(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
-    loadOrder();
-  }, []);
-
-  const loadOrder = async () => {
+  const loadOrder = useCallback(async () => {
     try {
       const data = await getLaundryOrderById(orderId);
       setOrder(data);
@@ -24,19 +28,64 @@ export default function OrderDetailScreen({ route, navigation }) {
     } finally {
       setLoading(false);
     }
-  };
+  }, [orderId]);
+
+  useEffect(() => {
+    loadOrder();
+  }, [loadOrder]);
 
   const toggleStatus = async (value) => {
     setSaving(true);
     try {
       await updateLaundryOrderStatus(orderId, value);
-      setOrder(prev => ({ ...prev, returned: value ? 1 : 0 }));
+      setOrder((prev) => ({ ...prev, returned: value ? 1 : 0 }));
+      await refreshLocalMeta();
+      if (isCloudConnected && isOnline) syncNow();
     } catch (error) {
       console.error(error);
       Alert.alert('Error', 'Could not update status');
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleMarkPaid = async () => {
+    const due = Math.max(0, order.total_amount - (order.paid_amount || 0));
+    if (due <= 0) return;
+
+    setSaving(true);
+    try {
+      await recordHisabPayment({
+        customerId: order.customer_id,
+        orderId: order.id,
+        amount: due,
+        note: 'Order settled',
+      });
+      await loadOrder();
+      await refreshLocalMeta();
+      if (isCloudConnected && isOnline) syncNow();
+    } catch (error) {
+      console.error(error);
+      Alert.alert('Error', 'Could not record payment');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDelete = () => {
+    Alert.alert('Delete Order', 'Are you sure you want to delete this order?', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: async () => {
+          await deleteLaundryOrder(orderId);
+          await refreshLocalMeta();
+          if (isCloudConnected && isOnline) syncNow();
+          navigation.goBack();
+        },
+      },
+    ]);
   };
 
   if (loading) {
@@ -55,16 +104,18 @@ export default function OrderDetailScreen({ route, navigation }) {
     );
   }
 
+  const due = Math.max(0, order.total_amount - (order.paid_amount || 0));
+
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      
-      {/* Status Card */}
       <Card style={[styles.section, { alignItems: 'center' }]}>
         <Text style={typography.subtitle}>Order Status</Text>
         <View style={styles.statusRow}>
-          <Text style={typography.h2}>{order.returned ? 'RETURNED' : 'PENDING'}</Text>
-          <Switch 
-            value={!!order.returned} 
+          <Text style={[typography.h2, { color: order.returned ? colors.success : colors.warning }]}>
+            {order.returned ? 'RETURNED' : 'PENDING'}
+          </Text>
+          <Switch
+            value={Boolean(order.returned)}
             onValueChange={toggleStatus}
             disabled={saving}
             trackColor={{ false: colors.border, true: colors.success }}
@@ -72,7 +123,6 @@ export default function OrderDetailScreen({ route, navigation }) {
         </View>
       </Card>
 
-      {/* Customer Info */}
       <Card style={styles.section}>
         <Text style={typography.subtitle}>Customer Information</Text>
         <Text style={[typography.h1, { marginTop: 8 }]}>{order.customer_name}</Text>
@@ -84,7 +134,6 @@ export default function OrderDetailScreen({ route, navigation }) {
         )}
       </Card>
 
-      {/* Order Details */}
       <Card style={styles.section}>
         <Text style={typography.subtitle}>Clothes Breakdown</Text>
         <View style={styles.table}>
@@ -116,9 +165,24 @@ export default function OrderDetailScreen({ route, navigation }) {
           <Text style={typography.subtitle}>Total Amount:</Text>
           <Text style={[typography.h1, { color: colors.primary }]}>₹{order.total_amount}</Text>
         </View>
+        <View style={styles.summaryRow}>
+          <Text style={typography.subtitle}>Hisab Balance:</Text>
+          <Text style={[typography.h2, { color: due > 0 ? colors.danger : colors.success }]}>
+            {due > 0 ? `₹${due} Due` : 'Paid'}
+          </Text>
+        </View>
+
+        {due > 0 && (
+          <Button
+            title={`Mark Paid (₹${due})`}
+            type="primary"
+            loading={saving}
+            onPress={handleMarkPaid}
+            style={{ marginTop: 10 }}
+          />
+        )}
       </Card>
 
-      {/* Dates */}
       <Card style={styles.section}>
         <View style={styles.dateRow}>
           <Text style={typography.subtitle}>Intake Date:</Text>
@@ -128,8 +192,20 @@ export default function OrderDetailScreen({ route, navigation }) {
           <Text style={typography.subtitle}>Return Date:</Text>
           <Text style={typography.body}>{new Date(order.return_date).toLocaleDateString()}</Text>
         </View>
+        {Boolean(order.notes) && (
+          <View style={{ marginTop: 10 }}>
+            <Text style={typography.subtitle}>Notes:</Text>
+            <Text style={[typography.body, { marginTop: 2 }]}>{order.notes}</Text>
+          </View>
+        )}
       </Card>
 
+      <Button
+        title="Delete Order"
+        type="danger"
+        onPress={handleDelete}
+        style={{ marginBottom: 24 }}
+      />
     </ScrollView>
   );
 }

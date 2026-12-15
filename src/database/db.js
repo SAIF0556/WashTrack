@@ -2,28 +2,55 @@ import * as SQLite from 'expo-sqlite';
 
 let db;
 
+const ensureColumn = async (database, tableName, columnName, columnDef) => {
+  const cols = await database.getAllAsync(`PRAGMA table_info(${tableName});`);
+  const exists = cols.some((col) => col.name === columnName);
+  if (!exists) {
+    await database.execAsync(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${columnDef};`);
+  }
+};
+
 export const initDB = async () => {
   try {
     db = await SQLite.openDatabaseAsync('washtrack.db');
 
-    // Enable WAL mode for better performance
     await db.execAsync(`PRAGMA journal_mode = WAL;`);
+    await db.execAsync(`PRAGMA foreign_keys = ON;`);
 
-    // Create Customers Table
     await db.execAsync(`
-      CREATE TABLE IF NOT EXISTS customers (
+      CREATE TABLE IF NOT EXISTS shop_settings (
         id TEXT PRIMARY KEY NOT NULL,
-        name TEXT NOT NULL,
-        identification TEXT,
+        owner_id TEXT,
+        shop_code TEXT,
+        shop_name TEXT NOT NULL DEFAULT 'My Laundry Shop',
         phone_number TEXT,
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        qr_enabled INTEGER DEFAULT 0,
+        uppers_price INTEGER DEFAULT 10,
+        lowers_price INTEGER DEFAULT 10,
+        bedsheets_price INTEGER DEFAULT 20,
+        jackets_price INTEGER DEFAULT 20,
+        expo_push_token TEXT,
+        updated_at TEXT
       );
     `);
 
-    // Create Laundry Orders Table
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS customers (
+        id TEXT PRIMARY KEY NOT NULL,
+        shop_id TEXT,
+        name TEXT NOT NULL,
+        identification TEXT,
+        phone_number TEXT,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT,
+        deleted_at TEXT
+      );
+    `);
+
     await db.execAsync(`
       CREATE TABLE IF NOT EXISTS laundry_orders (
         id TEXT PRIMARY KEY NOT NULL,
+        shop_id TEXT,
         customer_id TEXT NOT NULL,
         uppers_count INTEGER DEFAULT 0,
         lowers_count INTEGER DEFAULT 0,
@@ -31,17 +58,101 @@ export const initDB = async () => {
         jackets_count INTEGER DEFAULT 0,
         total_clothes INTEGER NOT NULL,
         total_amount INTEGER NOT NULL,
-        intake_date DATETIME DEFAULT CURRENT_TIMESTAMP,
-        return_date DATETIME NOT NULL,
+        paid_amount INTEGER DEFAULT 0,
+        intake_date TEXT DEFAULT CURRENT_TIMESTAMP,
+        return_date TEXT NOT NULL,
         returned INTEGER DEFAULT 0,
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        notes TEXT,
+        source TEXT DEFAULT 'manual',
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT,
+        deleted_at TEXT,
         FOREIGN KEY (customer_id) REFERENCES customers (id)
       );
     `);
 
-    console.log('Database initialized');
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS hisab_payments (
+        id TEXT PRIMARY KEY NOT NULL,
+        shop_id TEXT,
+        customer_id TEXT NOT NULL,
+        order_id TEXT,
+        amount INTEGER NOT NULL,
+        note TEXT,
+        paid_at TEXT NOT NULL,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT,
+        FOREIGN KEY (customer_id) REFERENCES customers (id)
+      );
+    `);
+
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS expenses (
+        id TEXT PRIMARY KEY NOT NULL,
+        shop_id TEXT,
+        title TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT 'Supplies',
+        amount INTEGER NOT NULL,
+        expense_date TEXT NOT NULL,
+        note TEXT,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT,
+        deleted_at TEXT
+      );
+    `);
+
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS sync_outbox (
+        id TEXT PRIMARY KEY NOT NULL,
+        table_name TEXT NOT NULL,
+        record_id TEXT NOT NULL,
+        operation TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        retry_count INTEGER DEFAULT 0,
+        last_error TEXT,
+        created_at TEXT NOT NULL
+      );
+    `);
+
+    await db.execAsync(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_outbox_table_record
+      ON sync_outbox (table_name, record_id);
+    `);
+
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS app_meta (
+        key TEXT PRIMARY KEY NOT NULL,
+        value TEXT
+      );
+    `);
+
+    // Forward-compatible column checks for existing databases
+    await ensureColumn(db, 'customers', 'shop_id', 'TEXT');
+    await ensureColumn(db, 'customers', 'updated_at', 'TEXT');
+    await ensureColumn(db, 'customers', 'deleted_at', 'TEXT');
+
+    await ensureColumn(db, 'laundry_orders', 'shop_id', 'TEXT');
+    await ensureColumn(db, 'laundry_orders', 'paid_amount', 'INTEGER DEFAULT 0');
+    await ensureColumn(db, 'laundry_orders', 'notes', 'TEXT');
+    await ensureColumn(db, 'laundry_orders', 'source', "TEXT DEFAULT 'manual'");
+    await ensureColumn(db, 'laundry_orders', 'updated_at', 'TEXT');
+    await ensureColumn(db, 'laundry_orders', 'deleted_at', 'TEXT');
+
+    // Seed default local shop_settings row if empty
+    const existingShop = await db.getFirstAsync(`SELECT * FROM shop_settings LIMIT 1;`);
+    if (!existingShop) {
+      await db.runAsync(
+        `INSERT INTO shop_settings (
+          id, shop_name, qr_enabled, uppers_price, lowers_price, bedsheets_price, jackets_price, updated_at
+        ) VALUES (?, ?, 0, 10, 10, 20, 20, ?);`,
+        ['local-shop', 'My Laundry Shop', new Date().toISOString()]
+      );
+    }
+
+    return db;
   } catch (error) {
     console.error('Error initializing database', error);
+    throw error;
   }
 };
 

@@ -1,58 +1,62 @@
-import React, { useState, useEffect } from 'react';
-import { View, Text, StyleSheet, ScrollView, Alert, TouchableOpacity } from 'react-native';
+import React, { useState, useEffect, useMemo } from 'react';
+import { View, Text, StyleSheet, ScrollView, Alert, TouchableOpacity, Switch } from 'react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { colors, typography } from '../theme';
 import Input from '../components/Input';
 import Button from '../components/Button';
 import Card from '../components/Card';
 import { searchCustomers, createCustomer, createLaundryOrder } from '../database/queries';
-
-const PRICES = {
-  uppers: 10,
-  lowers: 10,
-  bedsheets: 20,
-  jackets: 20
-};
+import { useAuth } from '../context/AuthContext';
 
 export default function NewOrderScreen({ navigation }) {
-  // Customer State
+  const { shop, isOnline, isCloudConnected, syncNow, refreshLocalMeta } = useAuth();
+
+  const prices = useMemo(() => ({
+    uppers: Number(shop?.uppers_price) || 10,
+    lowers: Number(shop?.lowers_price) || 10,
+    bedsheets: Number(shop?.bedsheets_price) || 20,
+    jackets: Number(shop?.jackets_price) || 20,
+  }), [shop]);
+
   const [searchQuery, setSearchQuery] = useState('');
   const [suggestions, setSuggestions] = useState([]);
   const [selectedCustomer, setSelectedCustomer] = useState(null);
-  
+
   const [name, setName] = useState('');
   const [identification, setIdentification] = useState('');
   const [phone, setPhone] = useState('');
 
-  // Clothes State
   const [uppers, setUppers] = useState(0);
   const [lowers, setLowers] = useState(0);
   const [bedsheets, setBedsheets] = useState(0);
   const [jackets, setJackets] = useState(0);
 
-  // Totals
   const [totalClothes, setTotalClothes] = useState(0);
   const [totalAmount, setTotalAmount] = useState(0);
+  const [paidAtIntake, setPaidAtIntake] = useState(false);
+  const [notes, setNotes] = useState('');
 
-  // Date
-  const [returnDate, setReturnDate] = useState(new Date(Date.now() + 86400000 * 2)); // Default +2 days
+  const [returnDate, setReturnDate] = useState(new Date(Date.now() + 86400000 * 2));
   const [showDatePicker, setShowDatePicker] = useState(false);
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    // Live calculation
     const clothes = uppers + lowers + bedsheets + jackets;
-    const amount = (uppers * PRICES.uppers) + (lowers * PRICES.lowers) + 
-                   (bedsheets * PRICES.bedsheets) + (jackets * PRICES.jackets);
+    const amount =
+      uppers * prices.uppers +
+      lowers * prices.lowers +
+      bedsheets * prices.bedsheets +
+      jackets * prices.jackets;
     setTotalClothes(clothes);
     setTotalAmount(amount);
-  }, [uppers, lowers, bedsheets, jackets]);
+  }, [uppers, lowers, bedsheets, jackets, prices]);
 
   const handleSearch = async (text) => {
     setSearchQuery(text);
     if (!selectedCustomer) {
       setName(text);
     }
-    
+
     if (text.length > 1 && !selectedCustomer) {
       try {
         const results = await searchCustomers(text);
@@ -84,16 +88,16 @@ export default function NewOrderScreen({ navigation }) {
     <View style={styles.quantityRow}>
       <Text style={styles.quantityLabel}>{label}</Text>
       <View style={styles.counter}>
-        <TouchableOpacity 
-          style={styles.counterBtn} 
+        <TouchableOpacity
+          style={styles.counterBtn}
           onPress={() => value > 0 && setter(value - 1)}
         >
           <Text style={styles.counterBtnText}>-</Text>
         </TouchableOpacity>
         <Text style={styles.counterValue}>{value}</Text>
-        <TouchableOpacity 
-          style={styles.counterBtn} 
-          onPress={() => value < 10 && setter(value + 1)}
+        <TouchableOpacity
+          style={styles.counterBtn}
+          onPress={() => value < 25 && setter(value + 1)}
         >
           <Text style={styles.counterBtnText}>+</Text>
         </TouchableOpacity>
@@ -111,10 +115,10 @@ export default function NewOrderScreen({ navigation }) {
       return;
     }
 
+    setSaving(true);
     try {
       let customerId = selectedCustomer?.id;
       if (!customerId) {
-        // Create new customer
         const newCustomer = await createCustomer(name.trim(), identification.trim(), phone.trim());
         customerId = newCustomer.id;
       }
@@ -127,30 +131,41 @@ export default function NewOrderScreen({ navigation }) {
         jacketsCount: jackets,
         totalClothes,
         totalAmount,
+        paidAmount: paidAtIntake ? totalAmount : 0,
         returnDate: returnDate.toISOString(),
+        notes: notes.trim() || null,
+        source: 'manual',
       });
 
+      await refreshLocalMeta();
+      if (isCloudConnected && isOnline) {
+        syncNow();
+      }
+
       Alert.alert('Success', 'Laundry order saved!', [
-        { text: 'OK', onPress: () => navigation.goBack() }
+        { text: 'OK', onPress: () => navigation.goBack() },
       ]);
     } catch (error) {
       console.error(error);
       Alert.alert('Error', 'Failed to save order');
+    } finally {
+      setSaving(false);
     }
   };
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      {/* Customer Section */}
       <Card style={styles.section}>
         <Text style={typography.h2}>Customer Details</Text>
         <View style={{ marginTop: 16 }}>
-          <Input 
-            label="Customer Name *" 
+          <Input
+            label="Customer Name *"
             placeholder="Type name to search or add..."
             value={searchQuery}
             onChangeText={handleSearch}
-            onFocus={() => { if (selectedCustomer) clearCustomerSelection(); }}
+            onFocus={() => {
+              if (selectedCustomer) clearCustomerSelection();
+            }}
           />
           {suggestions.length > 0 && (
             <View style={styles.suggestionsContainer}>
@@ -163,15 +178,15 @@ export default function NewOrderScreen({ navigation }) {
             </View>
           )}
 
-          <Input 
-            label="Identification (Optional)" 
+          <Input
+            label="Identification (Optional)"
             placeholder="e.g. Room 102"
             value={identification}
             onChangeText={setIdentification}
             editable={!selectedCustomer}
           />
-          <Input 
-            label="Phone Number (Optional)" 
+          <Input
+            label="Phone Number (Optional)"
             placeholder="+91..."
             keyboardType="phone-pad"
             value={phone}
@@ -181,18 +196,16 @@ export default function NewOrderScreen({ navigation }) {
         </View>
       </Card>
 
-      {/* Clothes Section */}
       <Card style={styles.section}>
         <Text style={typography.h2}>Clothes</Text>
         <View style={{ marginTop: 16 }}>
-          <QuantitySelector label="Uppers (Shirts/T-shirts) • ₹10" value={uppers} setter={setUppers} />
-          <QuantitySelector label="Lowers (Jeans/Trousers) • ₹10" value={lowers} setter={setLowers} />
-          <QuantitySelector label="Bedsheets • ₹20" value={bedsheets} setter={setBedsheets} />
-          <QuantitySelector label="Jackets • ₹20" value={jackets} setter={setJackets} />
+          <QuantitySelector label={`Uppers (Shirts/T-shirts) • ₹${prices.uppers}`} value={uppers} setter={setUppers} />
+          <QuantitySelector label={`Lowers (Jeans/Trousers) • ₹${prices.lowers}`} value={lowers} setter={setLowers} />
+          <QuantitySelector label={`Bedsheets • ₹${prices.bedsheets}`} value={bedsheets} setter={setBedsheets} />
+          <QuantitySelector label={`Jackets • ₹${prices.jackets}`} value={jackets} setter={setJackets} />
         </View>
       </Card>
 
-      {/* Summary Section */}
       <Card style={[styles.section, styles.summaryCard]}>
         <View style={styles.summaryRow}>
           <Text style={typography.subtitle}>Total Clothes:</Text>
@@ -202,13 +215,20 @@ export default function NewOrderScreen({ navigation }) {
           <Text style={typography.subtitle}>Total Amount:</Text>
           <Text style={[typography.h1, { color: colors.primary }]}>₹{totalAmount}</Text>
         </View>
+        <View style={styles.paidRow}>
+          <Text style={typography.body}>Mark Paid Now (Hisab)</Text>
+          <Switch
+            value={paidAtIntake}
+            onValueChange={setPaidAtIntake}
+            trackColor={{ false: colors.border, true: colors.success }}
+          />
+        </View>
       </Card>
 
-      {/* Date Section */}
       <Card style={styles.section}>
-        <Text style={typography.h2}>Return Date</Text>
-        <TouchableOpacity 
-          style={styles.dateSelector} 
+        <Text style={typography.h2}>Return Date & Notes</Text>
+        <TouchableOpacity
+          style={styles.dateSelector}
           onPress={() => setShowDatePicker(true)}
         >
           <Text style={typography.body}>{returnDate.toLocaleDateString()}</Text>
@@ -220,18 +240,25 @@ export default function NewOrderScreen({ navigation }) {
             mode="date"
             display="default"
             minimumDate={new Date()}
-            onChange={(event, selectedDate) => {
+            onChange={(_event, selectedDate) => {
               setShowDatePicker(false);
               if (selectedDate) setReturnDate(selectedDate);
             }}
           />
         )}
+
+        <Input
+          label="Notes (Optional)"
+          placeholder="e.g. Starch shirts, stain on collar"
+          value={notes}
+          onChangeText={setNotes}
+          containerStyle={{ marginTop: 14, marginBottom: 0 }}
+        />
       </Card>
 
-      {/* Actions */}
       <View style={styles.actions}>
         <Button title="Cancel" type="secondary" style={styles.actionBtn} onPress={() => navigation.goBack()} />
-        <Button title="Save Order" type="primary" style={styles.actionBtn} onPress={handleSave} />
+        <Button title="Save Order" type="primary" loading={saving} style={styles.actionBtn} onPress={handleSave} />
       </View>
     </ScrollView>
   );
@@ -292,7 +319,7 @@ const styles = StyleSheet.create({
   },
   counterValue: {
     ...typography.subtitle,
-    width: 30,
+    width: 34,
     textAlign: 'center',
   },
   summaryCard: {
@@ -305,9 +332,18 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 8,
   },
+  paidRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 6,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(79,70,229,0.2)',
+  },
   dateSelector: {
-    marginTop: 16,
-    padding: 16,
+    marginTop: 14,
+    padding: 14,
     borderWidth: 1,
     borderColor: colors.border,
     borderRadius: 12,

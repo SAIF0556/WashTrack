@@ -1,9 +1,10 @@
 export const colors = {
-  primary: '#4F46E5', // Indigo 600
+  primary: '#4F46E5',
   primaryDark: '#4338CA',
   primaryLight: '#E0E7FF',
   background: '#F9FAFB',
   surface: '#FFFFFF',
+  surfaceMuted: '#F3F4F6',
   text: '#111827',
   textSecondary: '#6B7280',
   textMuted: '#9CA3AF',
@@ -13,6 +14,7 @@ export const colors = {
   success: '#10B981',
   successLight: '#D1FAE5',
   warning: '#F59E0B',
+  warningLight: '#FEF3C7',
 };
 
 export const typography = {
@@ -24,6 +26,11 @@ export const typography = {
   h2: {
     fontSize: 22,
     fontWeight: 'bold',
+    color: colors.text,
+  },
+  h3: {
+    fontSize: 18,
+    fontWeight: '700',
     color: colors.text,
   },
   subtitle: {
