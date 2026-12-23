@@ -257,15 +257,41 @@ const PULL_TABLES = [
   { table: 'expenses', upsert: upsertExpenseTx },
 ];
 
+// Pull cursors are the newest server `updated_at` received per table (server
+// time, see migration 003), never the device clock. Each pull re-reads a short
+// overlap before the cursor to cover transactions that committed out of order;
+// re-applying a row is harmless. The `v2` keys replaced a device-clock cursor,
+// so every device re-downloads its data once to recover rows it missed.
+const CURSOR_OVERLAP_MS = 60 * 1000;
+const cursorKey = (shopId, table) => `pull_cursor_v2:${shopId}:${table}`;
+
+const timestampMs = (value) => {
+  // Postgres returns microseconds (e.g. "...:00.123456+00:00"); keep millis.
+  const normalized = String(value).replace(' ', 'T').replace(/(\.\d{3})\d+/, '$1');
+  const ms = Date.parse(normalized);
+  return Number.isNaN(ms) ? null : ms;
+};
+
+const sinceFromCursor = (cursor) => {
+  const ms = cursor ? timestampMs(cursor) : null;
+  return ms === null ? null : new Date(ms - CURSOR_OVERLAP_MS).toISOString();
+};
+
+const fetchChangedRows = async (table, shopId, since) => {
+  let query = supabase
+    .from(table)
+    .select('*')
+    .eq('shop_id', shopId)
+    .order('updated_at', { ascending: true })
+    .order('id', { ascending: true });
+  if (since) query = query.gte('updated_at', since);
+  const { data, error } = await query;
+  if (error) throw error;
+  return data || [];
+};
+
 export const pullFromCloud = async (shopId) => {
   if (!supabase || !shopId || shopId === 'local-shop') return { pulled: 0 };
-
-  const lastSync = await getMeta(`last_synced_${shopId}`);
-  let sinceIso = null;
-  if (lastSync) {
-    const overlap = new Date(new Date(lastSync).getTime() - 60000);
-    sinceIso = overlap.toISOString();
-  }
 
   const syncTimestamp = new Date().toISOString();
 
@@ -279,11 +305,8 @@ export const pullFromCloud = async (shopId) => {
 
   const remoteRows = {};
   for (const { table } of PULL_TABLES) {
-    let query = supabase.from(table).select('*').eq('shop_id', shopId);
-    if (sinceIso) query = query.gt('updated_at', sinceIso);
-    const { data, error } = await query;
-    if (error) throw error;
-    remoteRows[table] = data || [];
+    const cursor = await getMeta(cursorKey(shopId, table));
+    remoteRows[table] = await fetchChangedRows(table, shopId, sinceFromCursor(cursor));
   }
 
   // 2. Apply everything in one local transaction. Records with local edits
@@ -298,14 +321,18 @@ export const pullFromCloud = async (shopId) => {
     }
 
     for (const { table, upsert } of PULL_TABLES) {
+      const rows = remoteRows[table];
       const pending = await getPendingRecordSet(db, table);
-      for (const row of remoteRows[table]) {
+      for (const row of rows) {
         if (pending.has(row.id)) continue;
         await upsert(db, row);
         pulled += 1;
       }
+      // Rows arrive ordered by updated_at, so the last one is the newest.
+      if (rows.length) await setMetaTx(db, cursorKey(shopId, table), rows[rows.length - 1].updated_at);
     }
 
+    // Only used for the "Last synced" label.
     await setMetaTx(db, `last_synced_${shopId}`, syncTimestamp);
     return { pulled };
   });

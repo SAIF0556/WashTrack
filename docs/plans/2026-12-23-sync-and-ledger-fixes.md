@@ -97,7 +97,9 @@ Manual, needs a Supabase project: apply `supabase/migrations/003_server_timestam
 - **Effort:** medium
 
 ### W-3 · high · sync — Records created offline are invisible to other devices
-- **Status:** Planned
+- **Status:** Done (client). `test/pull.test.mjs` failed before the change.
+  - Migration `003_server_timestamps.sql` also adds `(shop_id, updated_at, id)` indexes for the paged pull.
+  - **The migration still has to be applied to the Supabase project.**
 - **Where:**
   - `supabase/migrations/001_initial_schema.sql`: the triggers at 28-30, 62-64, 91-93, 110-112, 130-132 and 157-159 are `BEFORE UPDATE` only.
   - `src/services/sync.js:182-189, 347`: the pull cursor comes from the device clock.
@@ -110,7 +112,7 @@ Manual, needs a Supabase project: apply `supabase/migrations/003_server_timestam
   - The new keys force one full re-download per device after the update. That heals rows already missed.
   - `last_synced_<shopId>` is still written, for the "Last synced" label only.
 - **Test:** the fake server stamps rows with its own clock. Create a row with an old client `updated_at` after device B's last pull, and assert B's next pull receives it. Also assert that the cursor advances to the server's maximum, not the device clock.
-- **Files:** `supabase/migrations/003_server_timestamps.sql` (new), `src/services/sync.js`, `test/pull.test.js`
+- **Files:** `supabase/migrations/003_server_timestamps.sql` (new), `src/services/sync.js`, `test/pull.test.mjs`
 - **Effort:** small
 
 ### W-4 · high · sync — First download silently stops at the server row limit
