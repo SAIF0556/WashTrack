@@ -46,7 +46,7 @@ Manual, needs a Supabase project: apply `supabase/migrations/003_server_timestam
 ## Work items
 
 ### W-0 · prerequisite · tests — Dependency-free test harness for the data layer
-- **Status:** Planned
+- **Status:** Done. `npm test` runs a smoke suite; the fake server lives in `test/fake-supabase.mjs`.
 - **Where:** new `test/` folder; `package.json` scripts.
 - **Problem:** there are no tests. The sync and ledger code handles money.
 - **Fix:**
@@ -58,7 +58,7 @@ Manual, needs a Supabase project: apply `supabase/migrations/003_server_timestam
   - The supabase stub is a small in-memory fake. It supports `from().select/eq/gte/or/order/limit/maybeSingle/single/upsert/update/insert`, and `rpc` is not needed. It has a configurable `maxRows` cap so tests can mimic the server's row limit.
   - Add the script `"test": "node --no-warnings --test --import ./test/setup.mjs test/"`.
 - **Test:** a smoke test that runs `initDB()` and creates a customer.
-- **Files:** `test/setup.mjs`, `test/hooks.mjs`, `test/stubs/*.js`, `test/helpers.js`, `package.json`
+- **Files:** `test/setup.mjs`, `test/hooks.mjs`, `test/stubs/*.js`, `test/fake-supabase.mjs`, `test/helpers.mjs`, `package.json`, `README.md`
 - **Effort:** medium
 
 ### W-1 · high · data loss — Outbox deletes edits made while an upload is in flight
