@@ -184,31 +184,29 @@ export const wipeLocalDataTx = async (db) => {
 export const wipeLocalData = () => withWriteTransaction(wipeLocalDataTx);
 
 /**
- * Reassigns guest/offline records created prior to Google sign-in to the user's
- * cloud shop ID and enqueues them so offline work uploads cleanly.
+ * Reassigns guest/offline records created before Google sign-in to the user's
+ * cloud shop and queues just those for upload.
+ *
+ * This runs on every app start and reconnect while signed in, so it must only
+ * touch rows that have no shop yet. Records already linked to the shop are
+ * queued by their own writes; re-queueing them here re-uploaded the whole shop
+ * each time and, because the server stamps updated_at, made every other device
+ * download it all again.
  */
 export const adoptLocalRecordsForShopTx = async (db, shopId) => {
   if (!shopId || shopId === 'local-shop') return;
 
-  await db.runAsync(
-    `UPDATE customers SET shop_id = ? WHERE shop_id IS NULL OR shop_id = 'local-shop'`,
-    [shopId]
-  );
-  await db.runAsync(
-    `UPDATE laundry_orders SET shop_id = ? WHERE shop_id IS NULL OR shop_id = 'local-shop'`,
-    [shopId]
-  );
-  await db.runAsync(
-    `UPDATE hisab_payments SET shop_id = ? WHERE shop_id IS NULL OR shop_id = 'local-shop'`,
-    [shopId]
-  );
-  await db.runAsync(
-    `UPDATE expenses SET shop_id = ? WHERE shop_id IS NULL OR shop_id = 'local-shop'`,
-    [shopId]
-  );
+  const UNOWNED = `shop_id IS NULL OR shop_id = 'local-shop'`;
+  const adopt = async (table) => {
+    const rows = await db.getAllAsync(`SELECT * FROM ${table} WHERE ${UNOWNED}`);
+    if (rows.length) {
+      await db.runAsync(`UPDATE ${table} SET shop_id = ? WHERE ${UNOWNED}`, [shopId]);
+    }
+    return rows;
+  };
 
-  const customers = await db.getAllAsync(`SELECT * FROM customers WHERE shop_id = ?`, [shopId]);
-  for (const c of customers) {
+  // Parents before children, matching the upload order.
+  for (const c of await adopt('customers')) {
     await enqueueSyncTx(db, 'customers', c.id, {
       id: c.id,
       shop_id: shopId,
@@ -221,16 +219,14 @@ export const adoptLocalRecordsForShopTx = async (db, shopId) => {
     });
   }
 
-  const orders = await db.getAllAsync(`SELECT * FROM laundry_orders WHERE shop_id = ?`, [shopId]);
-  for (const o of orders) {
+  for (const o of await adopt('laundry_orders')) {
     await enqueueSyncTx(db, 'laundry_orders', o.id, {
       ...serializeOrderPayload(o, shopId),
       updated_at: o.updated_at || nowIso(),
     });
   }
 
-  const payments = await db.getAllAsync(`SELECT * FROM hisab_payments WHERE shop_id = ?`, [shopId]);
-  for (const p of payments) {
+  for (const p of await adopt('hisab_payments')) {
     await enqueueSyncTx(db, 'hisab_payments', p.id, {
       id: p.id,
       shop_id: shopId,
@@ -244,8 +240,7 @@ export const adoptLocalRecordsForShopTx = async (db, shopId) => {
     });
   }
 
-  const expenses = await db.getAllAsync(`SELECT * FROM expenses WHERE shop_id = ?`, [shopId]);
-  for (const e of expenses) {
+  for (const e of await adopt('expenses')) {
     await enqueueSyncTx(db, 'expenses', e.id, serializeExpensePayload(e, shopId));
   }
 };

@@ -8,7 +8,7 @@ WashTrack saves everything to on-device SQLite first and syncs it to Supabase la
 
 ## Brief for the implementer
 
-- **Scope:** W-0 to W-7, in order. W-0 (test harness) comes first so every later item can land with a test. Leave the medium/low items listed under "Out of scope" alone.
+- **Scope:** W-0 to W-8, in order. W-0 (test harness) comes first so every later item can land with a test. Leave the medium/low items listed under "Out of scope" alone.
 - **Hard constraints:**
   - Do not edit `supabase/migrations/001_*.sql` or `002_*.sql`; server changes go in a new `003_*.sql`.
   - Add no runtime or dev dependencies. Tests use Node's built-in `node:test` and `node:sqlite` (Node ≥ 22.13).
@@ -210,6 +210,25 @@ Manual, needs a Supabase project: apply `supabase/migrations/003_server_timestam
 - **Files:** `src/database/queries.js`, `src/services/sync.js`, `src/context/AuthContext.js`, `src/lib/confirm.js` (new), `src/screens/ShopSettingsScreen.js`, `src/screens/LoginScreen.js`, `test/account.test.mjs`
 - **Effort:** medium
 
+### W-8 · high · sync cost — Every app start re-uploads the whole shop
+- **Status:** Done.
+  - `test/adopt.test.mjs`: both tests failed before the change.
+  - A probe that previously re-queued 6 of 6 records after a clean sync now re-queues 0.
+- **Where:** `src/database/queries.js` (`adoptLocalRecordsForShopTx`). It is called from `linkLocalShop` in `src/services/sync.js`, which `ensureCloudShopForUser` runs on every signed-in app start and every reconnect (`initCloud` in `src/context/AuthContext.js`).
+- **Problem:** the function reassigned rows with no shop to the cloud shop, then re-queued **every** row of the shop for upload, not only the ones it had just adopted.
+- **Impact:**
+  - Each launch re-uploads the whole shop, one request per row.
+  - Because the server stamps `updated_at` (W-3), every other device then re-downloads all of it.
+- **Fix:**
+  - For each table, read the rows with `shop_id IS NULL OR shop_id = 'local-shop'` first, reassign them, and queue only those.
+  - Rows already linked to the shop are queued by their own writes.
+- **Upgrade safety:** the old version re-pushed every local row on each online launch. Before this update ships, the server therefore already matches each phone, and the one-time full re-download from W-3 cannot overwrite local data with an older copy.
+- **Test:**
+  - After a clean sync, linking again queues nothing.
+  - Records made offline before sign-in are queued exactly once, carry the cloud shop id, and are not queued again on the next link.
+- **Files:** `src/database/queries.js`, `test/adopt.test.mjs`
+- **Effort:** small
+
 ## Open decisions
 
 Implementation proceeds with the recommended option for each decision. To choose differently, change the affected item before or after it lands; each item is committed separately.
@@ -225,14 +244,6 @@ Implementation proceeds with the recommended option for each decision. To choose
 
 - Apply `003_server_timestamps.sql` to the Supabase project before shipping the app update. Until then, the client fixes still work but W-3 is only half done.
 - After the update, each device re-downloads its shop data once (new cursor keys). This is expected.
-
-## Found during implementation (not fixed here)
-
-- **Every app start re-uploads the whole shop.**
-  - `ensureCloudShopForUser` runs whenever a signed-in session is online (app start, reconnect, see `src/context/AuthContext.js` `initCloud`). It calls `adoptLocalRecordsForShopTx` (`src/database/queries.js`), which re-queues **every** record of the shop, not only the ones it just adopted.
-  - Checked: after a clean sync, one more link re-queued 6 of 6 records.
-  - Each re-upload also bumps the server `updated_at`, so every other device then re-downloads those rows.
-  - This behaviour predates this plan. **Fix:** select the ids of rows with `shop_id IS NULL OR shop_id = 'local-shop'` before reassigning them, and enqueue only those.
 
 ## Out of scope / rejected
 
