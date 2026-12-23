@@ -4,10 +4,21 @@ import { Ionicons } from '@expo/vector-icons';
 import { colors, typography, shadows } from '../theme';
 import { useAuth } from '../context/AuthContext';
 import { isSupabaseConfigured } from '../lib/supabase';
+import { confirmAsync } from '../lib/confirm';
 
 export default function LoginScreen() {
-  const { signInWithGoogle, continueOfflineMode } = useAuth();
+  const { signInWithGoogle, continueOfflineMode, authError, eraseLocalData } = useAuth();
   const [loading, setLoading] = useState(false);
+
+  const handleEraseLocalData = async () => {
+    const confirmed = await confirmAsync({
+      title: "Erase this phone's data?",
+      message: "The other account's unsent changes will be lost. This can't be undone.",
+      confirmLabel: 'Erase',
+      destructive: true,
+    });
+    if (confirmed) await eraseLocalData();
+  };
 
   const handleGoogleSignIn = async () => {
     setLoading(true);
@@ -37,6 +48,15 @@ export default function LoginScreen() {
       </View>
 
       <View style={styles.actions}>
+        {Boolean(authError) && (
+          <View style={styles.errorBox}>
+            <Text style={styles.errorText}>{authError}</Text>
+            <TouchableOpacity onPress={handleEraseLocalData} disabled={loading}>
+              <Text style={styles.eraseText}>Erase this phone's data</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
         <TouchableOpacity
           style={[styles.googleBtn, shadows.sm, (!isSupabaseConfigured || loading) && styles.btnDisabled]}
           onPress={handleGoogleSignIn}
@@ -150,6 +170,22 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '600',
     color: colors.primaryDark,
+  },
+  errorBox: {
+    backgroundColor: colors.dangerLight,
+    borderRadius: 14,
+    padding: 14,
+    gap: 8,
+  },
+  errorText: {
+    ...typography.body,
+    color: colors.danger,
+  },
+  eraseText: {
+    ...typography.body,
+    color: colors.danger,
+    fontWeight: '700',
+    textDecorationLine: 'underline',
   },
   noteText: {
     ...typography.caption,

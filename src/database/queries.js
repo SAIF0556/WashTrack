@@ -164,6 +164,26 @@ export const saveShopSettings = (updates, options) =>
   withWriteTransaction((db) => saveShopSettingsTx(db, updates, options));
 
 /**
+ * Removes every record from this phone and resets it to an empty local shop.
+ * Used on sign-out, and before another account links to this phone, so one
+ * account's customers, orders and payments are never shown to another.
+ */
+export const wipeLocalDataTx = async (db) => {
+  // Children before parents (local foreign keys are enforced).
+  for (const table of ['hisab_payments', 'laundry_orders', 'customers', 'expenses', 'sync_outbox', 'app_meta', 'shop_settings']) {
+    await db.runAsync(`DELETE FROM ${table}`);
+  }
+  await db.runAsync(
+    `INSERT INTO shop_settings (
+      id, shop_name, qr_enabled, uppers_price, lowers_price, bedsheets_price, jackets_price, updated_at
+    ) VALUES ('local-shop', 'My Laundry Shop', 0, 10, 10, 20, 20, ?)`,
+    [nowIso()]
+  );
+};
+
+export const wipeLocalData = () => withWriteTransaction(wipeLocalDataTx);
+
+/**
  * Reassigns guest/offline records created prior to Google sign-in to the user's
  * cloud shop ID and enqueues them so offline work uploads cleanly.
  */

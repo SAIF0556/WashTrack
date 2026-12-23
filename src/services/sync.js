@@ -14,6 +14,7 @@ import {
   removeOutboxItem,
   saveShopSettingsTx,
   setMetaTx,
+  wipeLocalDataTx,
 } from '../database/queries';
 
 const TABLE_PRIORITY = {
@@ -63,21 +64,48 @@ const linkLocalShop = (remoteShop) =>
     return saved;
   });
 
-export const ensureCloudShopForUser = async (user) => {
-  if (!supabase || !user?.id) return getShopSettings();
-
-  const localShop = await getShopSettings();
-
-  const { data: existing, error: fetchError } = await supabase
+const fetchShopByOwner = async (ownerId) => {
+  const { data, error } = await supabase
     .from('shops')
     .select('*')
-    .eq('owner_id', user.id)
+    .eq('owner_id', ownerId)
     .maybeSingle();
+  if (error) throw error;
+  return data;
+};
 
-  if (fetchError) {
-    throw fetchError;
-  }
+const accountMismatch = (unsentCount) => {
+  const error = new Error(
+    `This phone has ${unsentCount} unsent change${unsentCount === 1 ? '' : 's'} from another account. ` +
+      "Sign in with that account to upload them, or erase this phone's data."
+  );
+  error.code = 'ACCOUNT_MISMATCH';
+  error.unsentCount = unsentCount;
+  return error;
+};
 
+/**
+ * If this phone's data belongs to a different account, erase it before the new
+ * account links, unless some of it has not been uploaded yet: then refuse, so
+ * nothing is lost without someone choosing to lose it.
+ */
+const releasePreviousAccount = async (user) => {
+  const unsent = await withWriteTransaction(async (db) => {
+    const shop = await db.getFirstAsync(`SELECT owner_id FROM shop_settings LIMIT 1`);
+    if (!shop?.owner_id || shop.owner_id === user.id) return 0;
+    const row = await db.getFirstAsync(`SELECT COUNT(*) AS count FROM sync_outbox`);
+    if (row.count > 0) return row.count;
+    await wipeLocalDataTx(db);
+    return 0;
+  });
+  if (unsent > 0) throw accountMismatch(unsent);
+};
+
+const linkShopForUser = async (user) => {
+  await releasePreviousAccount(user);
+  const localShop = await getShopSettings();
+
+  const existing = await fetchShopByOwner(user.id);
   if (existing) {
     return linkLocalShop({
       ...existing,
@@ -90,32 +118,65 @@ export const ensureCloudShopForUser = async (user) => {
       ? localShop.shop_name
       : `${user.user_metadata?.full_name || 'My'} Laundry`.trim();
 
-  const newShopPayload = {
-    owner_id: user.id,
-    shop_code: localShop.shop_code || generateShopCode(user),
-    shop_name: defaultName,
-    phone_number: localShop.phone_number || null,
-    qr_enabled: Boolean(localShop.qr_enabled),
-    prices: {
-      uppers: Number(localShop.uppers_price) || 10,
-      lowers: Number(localShop.lowers_price) || 10,
-      bedsheets: Number(localShop.bedsheets_price) || 20,
-      jackets: Number(localShop.jackets_price) || 20,
-    },
-    expo_push_token: localShop.expo_push_token || null,
-  };
+  // Reuse a remembered code only if it is this user's own.
+  const ownCode = localShop.owner_id === user.id ? localShop.shop_code : null;
 
-  const { data: created, error: createError } = await supabase
-    .from('shops')
-    .insert(newShopPayload)
-    .select('*')
-    .single();
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const newShopPayload = {
+      owner_id: user.id,
+      shop_code: (attempt === 0 && ownCode) || generateShopCode(user),
+      shop_name: defaultName,
+      phone_number: localShop.phone_number || null,
+      qr_enabled: Boolean(localShop.qr_enabled),
+      prices: {
+        uppers: Number(localShop.uppers_price) || 10,
+        lowers: Number(localShop.lowers_price) || 10,
+        bedsheets: Number(localShop.bedsheets_price) || 20,
+        jackets: Number(localShop.jackets_price) || 20,
+      },
+      expo_push_token: localShop.expo_push_token || null,
+    };
 
-  if (createError) {
-    throw createError;
+    const { data: created, error: createError } = await supabase
+      .from('shops')
+      .insert(newShopPayload)
+      .select('*')
+      .single();
+
+    if (!createError) return linkLocalShop(created);
+    if (createError.code !== '23505') throw createError;
+
+    // Unique violation: either this user's shop now exists (another device
+    // created it), or the shop code is taken and a new one is tried.
+    const raced = await fetchShopByOwner(user.id);
+    if (raced) return linkLocalShop(raced);
   }
 
-  return linkLocalShop(created);
+  throw new Error('Could not create a unique shop code. Please try again.');
+};
+
+const inFlightShopLinks = new Map();
+
+/**
+ * Makes sure the signed-in user has a cloud shop and that this phone's data is
+ * linked to it. Concurrent calls for the same user share one attempt.
+ * Throws an error with code ACCOUNT_MISMATCH when the phone still holds another
+ * account's unsent changes.
+ */
+export const ensureCloudShopForUser = (user) => {
+  if (!supabase || !user?.id) return getShopSettings();
+
+  const running = inFlightShopLinks.get(user.id);
+  if (running) return running;
+
+  const attempt = linkShopForUser(user).finally(() => inFlightShopLinks.delete(user.id));
+  inFlightShopLinks.set(user.id, attempt);
+  return attempt;
+};
+
+/** Resolves once no sync and no shop link is running (used before erasing data). */
+export const waitForSyncIdle = async () => {
+  await Promise.allSettled([activeSyncPromise, ...inFlightShopLinks.values()].filter(Boolean));
 };
 
 export const flushOutbox = async () => {

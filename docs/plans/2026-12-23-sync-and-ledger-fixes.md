@@ -178,7 +178,10 @@ Manual, needs a Supabase project: apply `supabase/migrations/003_server_timestam
 - **Effort:** small
 
 ### W-7 · high · privacy — Another Google account on the same phone sees and inherits the previous account's data
-- **Status:** Planned
+- **Status:** Done (D-2 = erase on sign-out, D-3 = block and offer erase).
+  - Data-layer behaviour is covered by `test/account.test.mjs`, which could not even load before the change.
+  - The UI parts (sign-out confirmation, Login screen message and erase action) were checked by building the Android and web bundles, but not tested by hand.
+  - **Known leftover:** after a session expires, "Use Offline Without Account" still opens the previous account's local data. This is kept on purpose so an owner can keep working offline.
 - **Where:**
   - `src/database/queries.js:383-392` and the other read queries: no `shop_id` filter.
   - `src/context/AuthContext.js:324-331`: `signOut` keeps all local data, and ignores `signOut` errors.
@@ -204,7 +207,7 @@ Manual, needs a Supabase project: apply `supabase/migrations/003_server_timestam
   - Seed data for owner A, then call `ensureCloudShopForUser` for user B with an empty outbox: local data is gone and B's shop is created with a new code.
   - The same with a non-empty outbox throws `ACCOUNT_MISMATCH` and keeps the data.
   - Two concurrent calls for a new user create exactly one shop.
-- **Files:** `src/database/queries.js`, `src/services/sync.js`, `src/context/AuthContext.js`, `src/lib/confirm.js` (new), `src/screens/ShopSettingsScreen.js`, `src/screens/LoginScreen.js`, `test/account.test.js`
+- **Files:** `src/database/queries.js`, `src/services/sync.js`, `src/context/AuthContext.js`, `src/lib/confirm.js` (new), `src/screens/ShopSettingsScreen.js`, `src/screens/LoginScreen.js`, `test/account.test.mjs`
 - **Effort:** medium
 
 ## Open decisions
