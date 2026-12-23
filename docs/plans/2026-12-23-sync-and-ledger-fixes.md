@@ -76,7 +76,10 @@ Manual, needs a Supabase project: apply `supabase/migrations/003_server_timestam
 - **Effort:** small
 
 ### W-2 · high · data integrity — Multi-step local writes are not atomic
-- **Status:** Planned
+- **Status:** Done.
+  - All local writes go through `withWriteTransaction`; the only direct `getDB()` uses left are reads.
+  - Covered by `test/transactions.test.mjs`; the rollback test failed before the change.
+  - Side effect: `createLaundryOrder` now inserts `paid_amount = 0` and lets the intake payment set it. Before, it inserted the paid amount and then added the payment again, capped at the total. W-5 replaces this logic anyway.
 - **Where:**
   - `src/database/queries.js:331-381`: `createLaundryOrder` inserts the order, records a payment, then enqueues.
   - `src/database/queries.js:437-505`: `recordHisabPayment` writes up to N order updates and N+1 enqueues.
@@ -90,7 +93,7 @@ Manual, needs a Supabase project: apply `supabase/migrations/003_server_timestam
 - **Test:**
   - Make the outbox insert throw (e.g. drop `sync_outbox` in a test DB) and assert the order insert was rolled back.
   - Start two writes at the same moment and assert both succeed. Today this fails with "cannot start a transaction within a transaction".
-- **Files:** `src/database/db.js`, `src/database/queries.js`, `src/services/sync.js`, `test/transactions.test.js`
+- **Files:** `src/database/db.js`, `src/database/queries.js`, `src/services/sync.js`, `test/transactions.test.mjs`
 - **Effort:** medium
 
 ### W-3 · high · sync — Records created offline are invisible to other devices

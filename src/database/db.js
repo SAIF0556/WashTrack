@@ -166,3 +166,32 @@ export const getDB = () => {
   }
   return db;
 };
+
+let writeQueue = Promise.resolve();
+
+/**
+ * Runs `task(db)` inside one SQLite transaction and resolves with its result.
+ *
+ * Every local write goes through here. Writers are queued one after another so
+ * two of them never try to open nested transactions on the shared connection,
+ * and a failure part-way through rolls the whole unit back (for example an
+ * order saved locally but never queued for upload).
+ *
+ * Never call this from inside a task: the queue would wait on itself. Code that
+ * runs inside a task uses the `db` it is given (the `...Tx` helpers).
+ */
+export const withWriteTransaction = (task) => {
+  const run = writeQueue.then(async () => {
+    const database = getDB();
+    let result;
+    await database.withTransactionAsync(async () => {
+      result = await task(database);
+    });
+    return result;
+  });
+  writeQueue = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+};

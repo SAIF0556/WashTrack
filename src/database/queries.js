@@ -1,8 +1,12 @@
-import { getDB } from './db';
+import { getDB, withWriteTransaction } from './db';
 import 'react-native-get-random-values';
 import { v4 as uuidv4 } from 'uuid';
 
 const nowIso = () => new Date().toISOString();
+
+// Convention: functions ending in `Tx` take the `db` handle of an open write
+// transaction and must only be called from inside withWriteTransaction. The
+// public functions without the suffix wrap them in their own transaction.
 
 // -- META & SYNC OUTBOX --
 
@@ -12,8 +16,7 @@ export const getMeta = async (key) => {
   return row ? row.value : null;
 };
 
-export const setMeta = async (key, value) => {
-  const db = getDB();
+export const setMetaTx = async (db, key, value) => {
   if (value === null || value === undefined) {
     await db.runAsync(`DELETE FROM app_meta WHERE key = ?`, [key]);
     return;
@@ -25,8 +28,9 @@ export const setMeta = async (key, value) => {
   );
 };
 
-export const enqueueSync = async (tableName, recordId, payload, operation = 'upsert') => {
-  const db = getDB();
+export const setMeta = (key, value) => withWriteTransaction((db) => setMetaTx(db, key, value));
+
+export const enqueueSyncTx = async (db, tableName, recordId, payload, operation = 'upsert') => {
   const id = uuidv4();
   await db.runAsync(
     `INSERT INTO sync_outbox (id, table_name, record_id, operation, payload, retry_count, created_at)
@@ -40,6 +44,9 @@ export const enqueueSync = async (tableName, recordId, payload, operation = 'ups
     [id, tableName, recordId, operation, JSON.stringify(payload), nowIso()]
   );
 };
+
+export const enqueueSync = (tableName, recordId, payload, operation = 'upsert') =>
+  withWriteTransaction((db) => enqueueSyncTx(db, tableName, recordId, payload, operation));
 
 export const getPendingOutboxCount = async () => {
   const db = getDB();
@@ -57,50 +64,51 @@ export const getOutboxItems = async () => {
  * was uploaded. If the record was edited (re-enqueued) while the upload was in
  * flight, its version has moved on and the newer payload stays queued.
  */
-export const removeOutboxItem = async (id, version) => {
-  const db = getDB();
-  await db.runAsync(`DELETE FROM sync_outbox WHERE id = ? AND version = ?`, [id, version]);
-};
-
-export const markOutboxError = async (id, version, errorMessage) => {
-  const db = getDB();
-  await db.runAsync(
-    `UPDATE sync_outbox SET retry_count = retry_count + 1, last_error = ? WHERE id = ? AND version = ?`,
-    [String(errorMessage || 'Sync error').slice(0, 300), id, version]
+export const removeOutboxItem = (id, version) =>
+  withWriteTransaction((db) =>
+    db.runAsync(`DELETE FROM sync_outbox WHERE id = ? AND version = ?`, [id, version])
   );
-};
+
+export const markOutboxError = (id, version, errorMessage) =>
+  withWriteTransaction((db) =>
+    db.runAsync(
+      `UPDATE sync_outbox SET retry_count = retry_count + 1, last_error = ? WHERE id = ? AND version = ?`,
+      [String(errorMessage || 'Sync error').slice(0, 300), id, version]
+    )
+  );
 
 // -- SHOP SETTINGS --
 
-export const getShopSettings = async () => {
-  const db = getDB();
-  const row = await db.getFirstAsync(`SELECT * FROM shop_settings LIMIT 1`);
-  if (!row) {
-    return {
-      id: 'local-shop',
-      owner_id: null,
-      shop_code: null,
-      shop_name: 'My Laundry Shop',
-      phone_number: '',
-      qr_enabled: 0,
-      uppers_price: 10,
-      lowers_price: 10,
-      bedsheets_price: 20,
-      jackets_price: 20,
-      expo_push_token: null,
-    };
-  }
-  return row;
+const DEFAULT_SHOP = {
+  id: 'local-shop',
+  owner_id: null,
+  shop_code: null,
+  shop_name: 'My Laundry Shop',
+  phone_number: '',
+  qr_enabled: 0,
+  uppers_price: 10,
+  lowers_price: 10,
+  bedsheets_price: 20,
+  jackets_price: 20,
+  expo_push_token: null,
 };
 
-export const getActiveShopId = async () => {
-  const shop = await getShopSettings();
+export const readShopSettings = async (db) => {
+  const row = await db.getFirstAsync(`SELECT * FROM shop_settings LIMIT 1`);
+  return row || { ...DEFAULT_SHOP };
+};
+
+export const getShopSettings = () => readShopSettings(getDB());
+
+const activeShopIdTx = async (db) => {
+  const shop = await readShopSettings(db);
   return shop?.id && shop.id !== 'local-shop' ? shop.id : null;
 };
 
-export const saveShopSettings = async (updates, { enqueue = true } = {}) => {
-  const db = getDB();
-  const current = await getShopSettings();
+export const getActiveShopId = () => activeShopIdTx(getDB());
+
+export const saveShopSettingsTx = async (db, updates, { enqueue = true } = {}) => {
+  const current = await readShopSettings(db);
   const ts = nowIso();
   const next = {
     ...current,
@@ -131,7 +139,7 @@ export const saveShopSettings = async (updates, { enqueue = true } = {}) => {
   );
 
   if (enqueue && next.id && next.id !== 'local-shop' && next.owner_id) {
-    await enqueueSync('shops', next.id, {
+    await enqueueSyncTx(db, 'shops', next.id, {
       id: next.id,
       owner_id: next.owner_id,
       shop_code: next.shop_code,
@@ -152,12 +160,14 @@ export const saveShopSettings = async (updates, { enqueue = true } = {}) => {
   return next;
 };
 
+export const saveShopSettings = (updates, options) =>
+  withWriteTransaction((db) => saveShopSettingsTx(db, updates, options));
+
 /**
  * Reassigns guest/offline records created prior to Google sign-in to the user's
  * cloud shop ID and enqueues them so offline work uploads cleanly.
  */
-export const adoptLocalRecordsForShop = async (shopId) => {
-  const db = getDB();
+export const adoptLocalRecordsForShopTx = async (db, shopId) => {
   if (!shopId || shopId === 'local-shop') return;
 
   await db.runAsync(
@@ -179,7 +189,7 @@ export const adoptLocalRecordsForShop = async (shopId) => {
 
   const customers = await db.getAllAsync(`SELECT * FROM customers WHERE shop_id = ?`, [shopId]);
   for (const c of customers) {
-    await enqueueSync('customers', c.id, {
+    await enqueueSyncTx(db, 'customers', c.id, {
       id: c.id,
       shop_id: shopId,
       name: c.name,
@@ -193,31 +203,15 @@ export const adoptLocalRecordsForShop = async (shopId) => {
 
   const orders = await db.getAllAsync(`SELECT * FROM laundry_orders WHERE shop_id = ?`, [shopId]);
   for (const o of orders) {
-    await enqueueSync('laundry_orders', o.id, {
-      id: o.id,
-      shop_id: shopId,
-      customer_id: o.customer_id,
-      uppers_count: o.uppers_count,
-      lowers_count: o.lowers_count,
-      bedsheets_count: o.bedsheets_count,
-      jackets_count: o.jackets_count,
-      total_clothes: o.total_clothes,
-      total_amount: o.total_amount,
-      paid_amount: o.paid_amount || 0,
-      intake_date: o.intake_date,
-      return_date: o.return_date,
-      returned: Boolean(o.returned),
-      notes: o.notes || null,
-      source: o.source || 'manual',
-      created_at: o.created_at,
+    await enqueueSyncTx(db, 'laundry_orders', o.id, {
+      ...serializeOrderPayload(o, shopId),
       updated_at: o.updated_at || nowIso(),
-      deleted_at: o.deleted_at || null,
     });
   }
 
   const payments = await db.getAllAsync(`SELECT * FROM hisab_payments WHERE shop_id = ?`, [shopId]);
   for (const p of payments) {
-    await enqueueSync('hisab_payments', p.id, {
+    await enqueueSyncTx(db, 'hisab_payments', p.id, {
       id: p.id,
       shop_id: shopId,
       customer_id: p.customer_id,
@@ -232,20 +226,12 @@ export const adoptLocalRecordsForShop = async (shopId) => {
 
   const expenses = await db.getAllAsync(`SELECT * FROM expenses WHERE shop_id = ?`, [shopId]);
   for (const e of expenses) {
-    await enqueueSync('expenses', e.id, {
-      id: e.id,
-      shop_id: shopId,
-      title: e.title,
-      category: e.category,
-      amount: e.amount,
-      expense_date: e.expense_date,
-      note: e.note || null,
-      created_at: e.created_at,
-      updated_at: e.updated_at || nowIso(),
-      deleted_at: e.deleted_at || null,
-    });
+    await enqueueSyncTx(db, 'expenses', e.id, serializeExpensePayload(e, shopId));
   }
 };
+
+export const adoptLocalRecordsForShop = (shopId) =>
+  withWriteTransaction((db) => adoptLocalRecordsForShopTx(db, shopId));
 
 // -- CUSTOMERS --
 
@@ -268,8 +254,7 @@ export const getCustomerById = async (id) => {
   );
 };
 
-export const findExistingCustomer = async (name, phoneNumber) => {
-  const db = getDB();
+export const findExistingCustomer = async (name, phoneNumber, db = getDB()) => {
   if (phoneNumber && phoneNumber.trim()) {
     const byPhone = await db.getFirstAsync(
       `SELECT * FROM customers WHERE deleted_at IS NULL AND phone_number = ? LIMIT 1`,
@@ -283,10 +268,9 @@ export const findExistingCustomer = async (name, phoneNumber) => {
   );
 };
 
-export const createCustomer = async (name, identification, phoneNumber) => {
-  const db = getDB();
+export const createCustomerTx = async (db, name, identification, phoneNumber) => {
   const id = uuidv4();
-  const shopId = await getActiveShopId();
+  const shopId = await activeShopIdTx(db);
   const ts = nowIso();
 
   await db.runAsync(
@@ -296,7 +280,7 @@ export const createCustomer = async (name, identification, phoneNumber) => {
   );
 
   if (shopId) {
-    await enqueueSync('customers', id, {
+    await enqueueSyncTx(db, 'customers', id, {
       id,
       shop_id: shopId,
       name,
@@ -310,6 +294,9 @@ export const createCustomer = async (name, identification, phoneNumber) => {
 
   return { id, shop_id: shopId, name, identification, phoneNumber };
 };
+
+export const createCustomer = (name, identification, phoneNumber) =>
+  withWriteTransaction((db) => createCustomerTx(db, name, identification, phoneNumber));
 
 // -- LAUNDRY ORDERS --
 
@@ -334,10 +321,15 @@ const serializeOrderPayload = (orderRow, shopId) => ({
   deleted_at: orderRow.deleted_at || null,
 });
 
-export const createLaundryOrder = async (orderData) => {
-  const db = getDB();
+const enqueueOrderTx = async (db, orderId, shopId) => {
+  if (!shopId) return;
+  const row = await db.getFirstAsync(`SELECT * FROM laundry_orders WHERE id = ?`, [orderId]);
+  if (row) await enqueueSyncTx(db, 'laundry_orders', orderId, serializeOrderPayload(row, shopId));
+};
+
+export const createLaundryOrderTx = async (db, orderData) => {
   const id = uuidv4();
-  const shopId = await getActiveShopId();
+  const shopId = await activeShopIdTx(db);
   const ts = nowIso();
   const intakeDate = orderData.intakeDate || ts;
   const paidAmount = Number(orderData.paidAmount) || 0;
@@ -358,7 +350,7 @@ export const createLaundryOrder = async (orderData) => {
       orderData.jacketsCount,
       orderData.totalClothes,
       orderData.totalAmount,
-      paidAmount,
+      0,
       intakeDate,
       orderData.returnDate,
       0,
@@ -370,7 +362,7 @@ export const createLaundryOrder = async (orderData) => {
   );
 
   if (paidAmount > 0) {
-    await recordHisabPayment({
+    await recordHisabPaymentTx(db, {
       customerId: orderData.customerId,
       orderId: id,
       amount: paidAmount,
@@ -378,13 +370,12 @@ export const createLaundryOrder = async (orderData) => {
     });
   }
 
-  if (shopId) {
-    const row = await db.getFirstAsync(`SELECT * FROM laundry_orders WHERE id = ?`, [id]);
-    await enqueueSync('laundry_orders', id, serializeOrderPayload(row, shopId));
-  }
-
+  await enqueueOrderTx(db, id, shopId);
   return id;
 };
+
+export const createLaundryOrder = (orderData) =>
+  withWriteTransaction((db) => createLaundryOrderTx(db, orderData));
 
 export const getActiveLaundryOrders = async () => {
   const db = getDB();
@@ -408,45 +399,34 @@ export const getLaundryOrderById = async (id) => {
   );
 };
 
-export const updateLaundryOrderStatus = async (id, returned) => {
-  const db = getDB();
-  const ts = nowIso();
-  await db.runAsync(
-    `UPDATE laundry_orders SET returned = ?, updated_at = ? WHERE id = ?`,
-    [returned ? 1 : 0, ts, id]
-  );
+export const updateLaundryOrderStatus = (id, returned) =>
+  withWriteTransaction(async (db) => {
+    await db.runAsync(
+      `UPDATE laundry_orders SET returned = ?, updated_at = ? WHERE id = ?`,
+      [returned ? 1 : 0, nowIso(), id]
+    );
+    await enqueueOrderTx(db, id, await activeShopIdTx(db));
+  });
 
-  const shopId = await getActiveShopId();
-  if (shopId) {
-    const row = await db.getFirstAsync(`SELECT * FROM laundry_orders WHERE id = ?`, [id]);
-    if (row) await enqueueSync('laundry_orders', id, serializeOrderPayload(row, shopId));
-  }
-};
-
-export const deleteLaundryOrder = async (id) => {
-  const db = getDB();
+export const deleteLaundryOrderTx = async (db, id) => {
   const ts = nowIso();
   await db.runAsync(
     `UPDATE laundry_orders SET deleted_at = ?, updated_at = ? WHERE id = ?`,
     [ts, ts, id]
   );
-
-  const shopId = await getActiveShopId();
-  if (shopId) {
-    const row = await db.getFirstAsync(`SELECT * FROM laundry_orders WHERE id = ?`, [id]);
-    if (row) await enqueueSync('laundry_orders', id, serializeOrderPayload(row, shopId));
-  }
+  await enqueueOrderTx(db, id, await activeShopIdTx(db));
 };
+
+export const deleteLaundryOrder = (id) => withWriteTransaction((db) => deleteLaundryOrderTx(db, id));
 
 // -- HISAB (CUSTOMER PAYMENT LEDGER) --
 
-export const recordHisabPayment = async ({ customerId, orderId = null, amount, note = null }) => {
-  const db = getDB();
+export const recordHisabPaymentTx = async (db, { customerId, orderId = null, amount, note = null }) => {
   const numericAmount = Math.round(Number(amount) || 0);
   if (numericAmount <= 0) return null;
 
   const id = uuidv4();
-  const shopId = await getActiveShopId();
+  const shopId = await activeShopIdTx(db);
   const ts = nowIso();
 
   await db.runAsync(
@@ -463,10 +443,7 @@ export const recordHisabPayment = async ({ customerId, orderId = null, amount, n
         `UPDATE laundry_orders SET paid_amount = ?, updated_at = ? WHERE id = ?`,
         [nextPaid, ts, orderId]
       );
-      if (shopId) {
-        const updatedOrder = await db.getFirstAsync(`SELECT * FROM laundry_orders WHERE id = ?`, [orderId]);
-        await enqueueSync('laundry_orders', orderId, serializeOrderPayload(updatedOrder, shopId));
-      }
+      await enqueueOrderTx(db, orderId, shopId);
     }
   } else {
     // Allocate lump-sum payment across oldest unpaid orders for this customer
@@ -486,15 +463,12 @@ export const recordHisabPayment = async ({ customerId, orderId = null, amount, n
         `UPDATE laundry_orders SET paid_amount = ?, updated_at = ? WHERE id = ?`,
         [(order.paid_amount || 0) + apply, ts, order.id]
       );
-      if (shopId) {
-        const updatedOrder = await db.getFirstAsync(`SELECT * FROM laundry_orders WHERE id = ?`, [order.id]);
-        await enqueueSync('laundry_orders', order.id, serializeOrderPayload(updatedOrder, shopId));
-      }
+      await enqueueOrderTx(db, order.id, shopId);
     }
   }
 
   if (shopId) {
-    await enqueueSync('hisab_payments', id, {
+    await enqueueSyncTx(db, 'hisab_payments', id, {
       id,
       shop_id: shopId,
       customer_id: customerId,
@@ -509,6 +483,9 @@ export const recordHisabPayment = async ({ customerId, orderId = null, amount, n
 
   return id;
 };
+
+export const recordHisabPayment = (payment) =>
+  withWriteTransaction((db) => recordHisabPaymentTx(db, payment));
 
 export const getCustomerHisabLedger = async () => {
   const db = getDB();
@@ -544,6 +521,19 @@ export const getRecentHisabPayments = async () => {
 
 // -- EXPENSES --
 
+const serializeExpensePayload = (row, shopId) => ({
+  id: row.id,
+  shop_id: shopId,
+  title: row.title,
+  category: row.category,
+  amount: row.amount,
+  expense_date: row.expense_date,
+  note: row.note || null,
+  created_at: row.created_at,
+  updated_at: row.updated_at || nowIso(),
+  deleted_at: row.deleted_at || null,
+});
+
 export const getExpenses = async () => {
   const db = getDB();
   return db.getAllAsync(
@@ -551,65 +541,42 @@ export const getExpenses = async () => {
   );
 };
 
-export const createExpense = async ({ title, category = 'Supplies', amount, expenseDate, note = null }) => {
-  const db = getDB();
-  const id = uuidv4();
-  const shopId = await getActiveShopId();
-  const ts = nowIso();
-  const dateIso = expenseDate || ts;
-  const numericAmount = Math.round(Number(amount) || 0);
+export const createExpense = ({ title, category = 'Supplies', amount, expenseDate, note = null }) =>
+  withWriteTransaction(async (db) => {
+    const id = uuidv4();
+    const shopId = await activeShopIdTx(db);
+    const ts = nowIso();
+    const dateIso = expenseDate || ts;
+    const numericAmount = Math.round(Number(amount) || 0);
 
-  await db.runAsync(
-    `INSERT INTO expenses (id, shop_id, title, category, amount, expense_date, note, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [id, shopId, title.trim(), category, numericAmount, dateIso, note, ts, ts]
-  );
+    await db.runAsync(
+      `INSERT INTO expenses (id, shop_id, title, category, amount, expense_date, note, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, shopId, title.trim(), category, numericAmount, dateIso, note, ts, ts]
+    );
 
-  if (shopId) {
-    await enqueueSync('expenses', id, {
-      id,
-      shop_id: shopId,
-      title: title.trim(),
-      category,
-      amount: numericAmount,
-      expense_date: dateIso,
-      note,
-      created_at: ts,
-      updated_at: ts,
-      deleted_at: null,
-    });
-  }
-
-  return id;
-};
-
-export const deleteExpense = async (id) => {
-  const db = getDB();
-  const ts = nowIso();
-  await db.runAsync(
-    `UPDATE expenses SET deleted_at = ?, updated_at = ? WHERE id = ?`,
-    [ts, ts, id]
-  );
-
-  const shopId = await getActiveShopId();
-  if (shopId) {
-    const row = await db.getFirstAsync(`SELECT * FROM expenses WHERE id = ?`, [id]);
-    if (row) {
-      await enqueueSync('expenses', id, {
-        id: row.id,
-        shop_id: shopId,
-        title: row.title,
-        category: row.category,
-        amount: row.amount,
-        expense_date: row.expense_date,
-        note: row.note,
-        created_at: row.created_at,
-        updated_at: ts,
-        deleted_at: ts,
-      });
+    if (shopId) {
+      const row = await db.getFirstAsync(`SELECT * FROM expenses WHERE id = ?`, [id]);
+      await enqueueSyncTx(db, 'expenses', id, serializeExpensePayload(row, shopId));
     }
-  }
-};
+
+    return id;
+  });
+
+export const deleteExpense = (id) =>
+  withWriteTransaction(async (db) => {
+    const ts = nowIso();
+    await db.runAsync(
+      `UPDATE expenses SET deleted_at = ?, updated_at = ? WHERE id = ?`,
+      [ts, ts, id]
+    );
+
+    const shopId = await activeShopIdTx(db);
+    if (shopId) {
+      const row = await db.getFirstAsync(`SELECT * FROM expenses WHERE id = ?`, [id]);
+      if (row) await enqueueSyncTx(db, 'expenses', id, serializeExpensePayload(row, shopId));
+    }
+  });
 
 // -- ANALYTICS --
 
