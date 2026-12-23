@@ -328,7 +328,7 @@ const enqueueOrderTx = async (db, orderId, shopId) => {
 };
 
 export const createLaundryOrderTx = async (db, orderData) => {
-  const id = uuidv4();
+  const id = orderData.id || uuidv4();
   const shopId = await activeShopIdTx(db);
   const ts = nowIso();
   const intakeDate = orderData.intakeDate || ts;

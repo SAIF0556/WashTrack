@@ -91,7 +91,12 @@ export default function DropoffApprovalsScreen() {
       await loadPending();
     } catch (error) {
       console.error(error);
-      Alert.alert('Error', 'Could not approve drop-off request.');
+      const conflict = error?.code === 'DROPOFF_CONFLICT';
+      Alert.alert(
+        conflict ? 'Already Handled' : 'Error',
+        conflict ? error.message : 'Could not approve drop-off request.'
+      );
+      if (conflict) await loadPending();
     } finally {
       setBusyId(null);
     }
@@ -110,7 +115,12 @@ export default function DropoffApprovalsScreen() {
             await loadPending();
           } catch (error) {
             console.error(error);
-            Alert.alert('Error', 'Could not reject request.');
+            const conflict = error?.code === 'DROPOFF_CONFLICT';
+            Alert.alert(
+              conflict ? 'Already Handled' : 'Error',
+              conflict ? error.message : 'Could not reject request.'
+            );
+            if (conflict) await loadPending();
           } finally {
             setBusyId(null);
           }

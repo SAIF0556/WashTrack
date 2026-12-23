@@ -4,6 +4,7 @@ import {
   adoptLocalRecordsForShopTx,
   createCustomerTx,
   createLaundryOrderTx,
+  deleteLaundryOrder,
   findExistingCustomer,
   getMeta,
   getOutboxItems,
@@ -411,6 +412,28 @@ export const fetchPendingDropoffs = async (shopId) => {
   return data || [];
 };
 
+/** Thrown when a drop-off was already handled, possibly on another device. */
+const dropoffConflict = (message) => {
+  const error = new Error(message);
+  error.code = 'DROPOFF_CONFLICT';
+  return error;
+};
+
+const fetchDropoffStatus = async (requestId) => {
+  const { data, error } = await supabase
+    .from('dropoff_requests')
+    .select('status')
+    .eq('id', requestId)
+    .maybeSingle();
+  if (error) throw error;
+  return data?.status ?? null;
+};
+
+/**
+ * Turns a QR drop-off into a local order. Safe to retry and safe to run on two
+ * devices: the request's id is reused as the order's id, so every attempt lands
+ * on the same order, and the request is only claimed while still pending.
+ */
 export const approveDropoffRequest = async (request, overrides = {}) => {
   const shop = await getShopSettings();
   const uppers = overrides.uppersCount ?? request.uppers_count;
@@ -425,7 +448,12 @@ export const approveDropoffRequest = async (request, overrides = {}) => {
     bedsheets * (Number(shop.bedsheets_price) || 20) +
     jackets * (Number(shop.jackets_price) || 20);
 
-  const orderId = await withWriteTransaction(async (db) => {
+  const orderId = request.id;
+
+  await withWriteTransaction(async (db) => {
+    const existing = await db.getFirstAsync(`SELECT id FROM laundry_orders WHERE id = ?`, [orderId]);
+    if (existing) return; // an earlier attempt (or another device) already created it
+
     let customer = await findExistingCustomer(request.customer_name, request.customer_phone, db);
     if (!customer) {
       customer = await createCustomerTx(
@@ -436,7 +464,8 @@ export const approveDropoffRequest = async (request, overrides = {}) => {
       );
     }
 
-    return createLaundryOrderTx(db, {
+    await createLaundryOrderTx(db, {
+      id: orderId,
       customerId: customer.id,
       uppersCount: uppers,
       lowersCount: lowers,
@@ -450,22 +479,42 @@ export const approveDropoffRequest = async (request, overrides = {}) => {
     });
   });
 
-  if (supabase) {
-    const { error } = await supabase
-      .from('dropoff_requests')
-      .update({ status: 'approved' })
-      .eq('id', request.id);
-    if (error) throw error;
-  }
+  if (!supabase) return orderId;
 
-  return orderId;
+  const { data: claimed, error } = await supabase
+    .from('dropoff_requests')
+    .update({ status: 'approved' })
+    .eq('id', request.id)
+    .eq('status', 'pending')
+    .select('id');
+  if (error) throw error;
+  if (claimed?.length) return orderId;
+
+  // Not pending any more: approved elsewhere is fine (same order id), but a
+  // rejected or deleted request must not leave an order behind.
+  const status = await fetchDropoffStatus(request.id);
+  if (status === 'approved') return orderId;
+
+  await deleteLaundryOrder(orderId);
+  throw dropoffConflict(
+    status === 'rejected' ? 'This drop-off was already rejected.' : 'This drop-off is no longer available.'
+  );
 };
 
 export const rejectDropoffRequest = async (requestId) => {
   if (!supabase) return;
-  const { error } = await supabase
+  const { data: claimed, error } = await supabase
     .from('dropoff_requests')
     .update({ status: 'rejected' })
-    .eq('id', requestId);
+    .eq('id', requestId)
+    .eq('status', 'pending')
+    .select('id');
   if (error) throw error;
+  if (claimed?.length) return;
+
+  const status = await fetchDropoffStatus(requestId);
+  if (status === 'rejected') return;
+  throw dropoffConflict(
+    status === 'approved' ? 'This drop-off was already approved.' : 'This drop-off is no longer available.'
+  );
 };

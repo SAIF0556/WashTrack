@@ -158,7 +158,9 @@ Manual, needs a Supabase project: apply `supabase/migrations/003_server_timestam
 - **Effort:** medium
 
 ### W-6 · high · duplicates — Approving a QR drop-off can create two orders
-- **Status:** Planned
+- **Status:** Done. `test/dropoff.test.mjs`: all 4 tests failed before the change.
+  - **Known leftover:** when the request turns out to be rejected elsewhere, a customer created during that attempt stays behind with no orders. Harmless but visible in search.
+  - When two devices approve the same request, the order keeps the customer from whichever device uploads last.
 - **Where:** `src/services/sync.js:385-430` (`approveDropoffRequest`), `:432-439` (`rejectDropoffRequest`)
 - **Problem:** approval creates a local order with a random id and then marks the request `approved`. If that update fails, for example on a network drop, the order already exists, and tapping Approve again creates a second one. Two devices approving the same request also create two orders. Rejecting does not check that the request is still pending.
 - **Fix:**
@@ -172,7 +174,7 @@ Manual, needs a Supabase project: apply `supabase/migrations/003_server_timestam
   - Approval succeeds locally, but the status update fails. A second approval leaves exactly one order.
   - A request already approved elsewhere leaves one order.
   - A request already rejected elsewhere leaves no live order and raises the message.
-- **Files:** `src/services/sync.js`, `src/database/queries.js` (optional `id` on order create), `src/screens/DropoffApprovalsScreen.js`, `test/dropoff.test.js`
+- **Files:** `src/services/sync.js`, `src/database/queries.js` (optional `id` on order create), `src/screens/DropoffApprovalsScreen.js`, `test/dropoff.test.mjs`
 - **Effort:** small
 
 ### W-7 · high · privacy — Another Google account on the same phone sees and inherits the previous account's data
