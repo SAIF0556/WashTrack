@@ -277,17 +277,47 @@ const sinceFromCursor = (cursor) => {
   return ms === null ? null : new Date(ms - CURSOR_OVERLAP_MS).toISOString();
 };
 
+const PAGE_SIZE = 500;
+
+/**
+ * Every row of `table` changed since `since`, oldest first.
+ *
+ * The API silently truncates responses at its "max rows" setting, so rows are
+ * fetched in keyset pages of (updated_at, id) and the loop only stops on an
+ * empty page: a server limit below PAGE_SIZE cannot cut the result short, and
+ * rows sharing one updated_at are never skipped at a page boundary.
+ */
 const fetchChangedRows = async (table, shopId, since) => {
-  let query = supabase
-    .from(table)
-    .select('*')
-    .eq('shop_id', shopId)
-    .order('updated_at', { ascending: true })
-    .order('id', { ascending: true });
-  if (since) query = query.gte('updated_at', since);
-  const { data, error } = await query;
-  if (error) throw error;
-  return data || [];
+  const rows = [];
+  let last = null;
+
+  for (;;) {
+    let query = supabase
+      .from(table)
+      .select('*')
+      .eq('shop_id', shopId)
+      .order('updated_at', { ascending: true })
+      .order('id', { ascending: true })
+      .limit(PAGE_SIZE);
+
+    if (last) {
+      // Values contain reserved characters (: . +), so they are double-quoted.
+      query = query.or(
+        `updated_at.gt."${last.updated_at}",and(updated_at.eq."${last.updated_at}",id.gt.${last.id})`
+      );
+    } else if (since) {
+      query = query.gte('updated_at', since);
+    }
+
+    const { data, error } = await query;
+    if (error) throw error;
+    if (!data || data.length === 0) break;
+
+    rows.push(...data);
+    last = data[data.length - 1];
+  }
+
+  return rows;
 };
 
 export const pullFromCloud = async (shopId) => {

@@ -116,7 +116,7 @@ Manual, needs a Supabase project: apply `supabase/migrations/003_server_timestam
 - **Effort:** small
 
 ### W-4 · high · sync — First download silently stops at the server row limit
-- **Status:** Planned
+- **Status:** Done. `test/pagination.test.mjs` failed before the change. The request URL was checked against the installed postgrest-js: `+` is encoded as `%2B`.
 - **Where:** `src/services/sync.js:221-223, 245-247, 301-303, 323-325`
 - **Problem:** each table is fetched with one unordered, unpaginated `select('*')`. The Supabase API caps responses at its "max rows" setting (1,000 by default) without an error. The pull then marks the sync complete, so the remaining rows are never fetched on that device.
 - **Impact:** a new device or a reinstall at a shop with more than 1,000 orders shows only part of its history, and the balances are wrong.
@@ -125,7 +125,7 @@ Manual, needs a Supabase project: apply `supabase/migrations/003_server_timestam
   - Pages after the first use `or(updated_at.gt."<ts>",and(updated_at.eq."<ts>",id.gt.<id>))`. The double quotes are required because timestamps contain reserved characters.
   - Stop only when a page comes back **empty**, so a server cap below 500 cannot truncate the result either.
 - **Test:** the fake server's `maxRows` is set to 100, with 1,250 orders. After `pullFromCloud`, the local DB has 1,250 orders.
-- **Files:** `src/services/sync.js`, `test/pull.test.js`
+- **Files:** `src/services/sync.js`, `test/pagination.test.mjs`
 - **Effort:** small
 
 ### W-5 · high · money — Order balances drift from the payment ledger
