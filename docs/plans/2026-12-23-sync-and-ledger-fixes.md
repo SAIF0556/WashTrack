@@ -226,6 +226,14 @@ Implementation proceeds with the recommended option for each decision. To choose
 - Apply `003_server_timestamps.sql` to the Supabase project before shipping the app update. Until then, the client fixes still work but W-3 is only half done.
 - After the update, each device re-downloads its shop data once (new cursor keys). This is expected.
 
+## Found during implementation (not fixed here)
+
+- **Every app start re-uploads the whole shop.**
+  - `ensureCloudShopForUser` runs whenever a signed-in session is online (app start, reconnect, see `src/context/AuthContext.js` `initCloud`). It calls `adoptLocalRecordsForShopTx` (`src/database/queries.js`), which re-queues **every** record of the shop, not only the ones it just adopted.
+  - Checked: after a clean sync, one more link re-queued 6 of 6 records.
+  - Each re-upload also bumps the server `updated_at`, so every other device then re-downloads those rows.
+  - This behaviour predates this plan. **Fix:** select the ids of rows with `shop_id IS NULL OR shop_id = 'local-shop'` before reassigning them, and enqueue only those.
+
 ## Out of scope / rejected
 
 - **Batching uploads per table and backing off on repeated failures.** Medium priority; separate change.
