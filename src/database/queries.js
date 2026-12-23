@@ -368,6 +368,9 @@ export const createLaundryOrderTx = async (db, orderData) => {
       amount: paidAmount,
       note: 'Paid at intake',
     });
+  } else {
+    // Any credit the customer already has pays for the new order.
+    await recomputeCustomerAllocationsTx(db, orderData.customerId);
   }
 
   await enqueueOrderTx(db, id, shopId);
@@ -415,11 +418,87 @@ export const deleteLaundryOrderTx = async (db, id) => {
     [ts, ts, id]
   );
   await enqueueOrderTx(db, id, await activeShopIdTx(db));
+
+  // Payments made against the deleted order flow to the customer's other orders.
+  const order = await db.getFirstAsync(`SELECT customer_id FROM laundry_orders WHERE id = ?`, [id]);
+  if (order) await recomputeCustomerAllocationsTx(db, order.customer_id);
 };
 
 export const deleteLaundryOrder = (id) => withWriteTransaction((db) => deleteLaundryOrderTx(db, id));
 
 // -- HISAB (CUSTOMER PAYMENT LEDGER) --
+
+const timeKey = (value) => {
+  // Local rows use "...00.000Z"; rows from the server use "...00.000000+00:00".
+  const ms = Date.parse(String(value ?? '').replace(' ', 'T').replace(/(\.\d{3})\d+/, '$1'));
+  return Number.isNaN(ms) ? 0 : ms;
+};
+
+const chronological = (timeField) => (a, b) =>
+  timeKey(a[timeField]) - timeKey(b[timeField]) ||
+  timeKey(a.created_at) - timeKey(b.created_at) ||
+  (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+/**
+ * Recomputes `paid_amount` on every live order of a customer from their
+ * payments, and returns the customer's unapplied credit.
+ *
+ * `paid_amount` is derived, never accumulated: every device computes the same
+ * result from the same orders and payments, so payments recorded on different
+ * devices cannot overwrite each other. The rules:
+ *   1. Payments, oldest first. A payment linked to a live order fills that
+ *      order first; anything above its due, and every payment with no live
+ *      order, goes into a pool.
+ *   2. The pool fills live orders, oldest intake first.
+ *   3. Whatever is left in the pool is the customer's credit.
+ * Only orders whose value changes are updated and queued for upload.
+ */
+export const recomputeCustomerAllocationsTx = async (db, customerId) => {
+  const orders = (
+    await db.getAllAsync(
+      `SELECT * FROM laundry_orders WHERE customer_id = ? AND deleted_at IS NULL`,
+      [customerId]
+    )
+  ).sort(chronological('intake_date'));
+  const payments = (
+    await db.getAllAsync(`SELECT * FROM hisab_payments WHERE customer_id = ?`, [customerId])
+  ).sort(chronological('paid_at'));
+
+  const due = new Map(orders.map((o) => [o.id, Number(o.total_amount) || 0]));
+  let pool = 0;
+
+  for (const payment of payments) {
+    const amount = Number(payment.amount) || 0;
+    if (payment.order_id && due.has(payment.order_id)) {
+      const apply = Math.min(due.get(payment.order_id), amount);
+      due.set(payment.order_id, due.get(payment.order_id) - apply);
+      pool += amount - apply;
+    } else {
+      pool += amount;
+    }
+  }
+
+  for (const order of orders) {
+    const apply = Math.min(due.get(order.id), pool);
+    due.set(order.id, due.get(order.id) - apply);
+    pool -= apply;
+  }
+
+  const shopId = await activeShopIdTx(db);
+  const ts = nowIso();
+  for (const order of orders) {
+    const paid = (Number(order.total_amount) || 0) - due.get(order.id);
+    if (paid !== (Number(order.paid_amount) || 0)) {
+      await db.runAsync(
+        `UPDATE laundry_orders SET paid_amount = ?, updated_at = ? WHERE id = ?`,
+        [paid, ts, order.id]
+      );
+      await enqueueOrderTx(db, order.id, shopId);
+    }
+  }
+
+  return pool;
+};
 
 export const recordHisabPaymentTx = async (db, { customerId, orderId = null, amount, note = null }) => {
   const numericAmount = Math.round(Number(amount) || 0);
@@ -435,38 +514,6 @@ export const recordHisabPaymentTx = async (db, { customerId, orderId = null, amo
     [id, shopId, customerId, orderId, numericAmount, note, ts, ts, ts]
   );
 
-  if (orderId) {
-    const order = await db.getFirstAsync(`SELECT * FROM laundry_orders WHERE id = ?`, [orderId]);
-    if (order) {
-      const nextPaid = Math.min(order.total_amount, (order.paid_amount || 0) + numericAmount);
-      await db.runAsync(
-        `UPDATE laundry_orders SET paid_amount = ?, updated_at = ? WHERE id = ?`,
-        [nextPaid, ts, orderId]
-      );
-      await enqueueOrderTx(db, orderId, shopId);
-    }
-  } else {
-    // Allocate lump-sum payment across oldest unpaid orders for this customer
-    let remaining = numericAmount;
-    const unpaidOrders = await db.getAllAsync(
-      `SELECT * FROM laundry_orders
-       WHERE customer_id = ? AND deleted_at IS NULL AND total_amount > COALESCE(paid_amount, 0)
-       ORDER BY intake_date ASC`,
-      [customerId]
-    );
-    for (const order of unpaidOrders) {
-      if (remaining <= 0) break;
-      const due = order.total_amount - (order.paid_amount || 0);
-      const apply = Math.min(due, remaining);
-      remaining -= apply;
-      await db.runAsync(
-        `UPDATE laundry_orders SET paid_amount = ?, updated_at = ? WHERE id = ?`,
-        [(order.paid_amount || 0) + apply, ts, order.id]
-      );
-      await enqueueOrderTx(db, order.id, shopId);
-    }
-  }
-
   if (shopId) {
     await enqueueSyncTx(db, 'hisab_payments', id, {
       id,
@@ -481,12 +528,17 @@ export const recordHisabPaymentTx = async (db, { customerId, orderId = null, amo
     });
   }
 
+  await recomputeCustomerAllocationsTx(db, customerId);
   return id;
 };
 
 export const recordHisabPayment = (payment) =>
   withWriteTransaction((db) => recordHisabPaymentTx(db, payment));
 
+/**
+ * One row per customer with orders or payments. `total_paid` is every payment
+ * received; `balance_due` and `credit` are the two sides of billed minus paid.
+ */
 export const getCustomerHisabLedger = async () => {
   const db = getDB();
   return db.getAllAsync(`
@@ -495,16 +547,27 @@ export const getCustomerHisabLedger = async () => {
       c.name as customer_name,
       c.identification,
       c.phone_number,
-      COUNT(o.id) as order_count,
-      COALESCE(SUM(o.total_amount), 0) as total_billed,
-      COALESCE(SUM(o.paid_amount), 0) as total_paid,
-      COALESCE(SUM(o.total_amount - COALESCE(o.paid_amount, 0)), 0) as balance_due,
-      MAX(o.intake_date) as last_order_date
+      COALESCE(o.order_count, 0) as order_count,
+      COALESCE(o.total_billed, 0) as total_billed,
+      COALESCE(p.total_paid, 0) as total_paid,
+      MAX(COALESCE(o.total_billed, 0) - COALESCE(p.total_paid, 0), 0) as balance_due,
+      MAX(COALESCE(p.total_paid, 0) - COALESCE(o.total_billed, 0), 0) as credit,
+      o.last_order_date
     FROM customers c
-    JOIN laundry_orders o ON o.customer_id = c.id
-    WHERE c.deleted_at IS NULL AND o.deleted_at IS NULL
-    GROUP BY c.id
-    ORDER BY balance_due DESC, last_order_date DESC
+    LEFT JOIN (
+      SELECT customer_id, COUNT(*) as order_count, SUM(total_amount) as total_billed,
+             MAX(intake_date) as last_order_date
+      FROM laundry_orders
+      WHERE deleted_at IS NULL
+      GROUP BY customer_id
+    ) o ON o.customer_id = c.id
+    LEFT JOIN (
+      SELECT customer_id, SUM(amount) as total_paid
+      FROM hisab_payments
+      GROUP BY customer_id
+    ) p ON p.customer_id = c.id
+    WHERE c.deleted_at IS NULL AND (o.customer_id IS NOT NULL OR p.customer_id IS NOT NULL)
+    ORDER BY balance_due DESC, credit DESC, last_order_date DESC
   `);
 };
 

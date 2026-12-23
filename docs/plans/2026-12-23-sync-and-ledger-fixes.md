@@ -129,7 +129,9 @@ Manual, needs a Supabase project: apply `supabase/migrations/003_server_timestam
 - **Effort:** small
 
 ### W-5 · high · money — Order balances drift from the payment ledger
-- **Status:** Planned
+- **Status:** Done (D-1 = credit). `test/ledger.test.mjs`: 4 of 5 tests failed before the change; the oldest-first test guards behaviour that already worked.
+  - Hisab "Collected" now sums every payment received, credit included.
+  - The first pull after the update can correct `paid_amount` on orders whose server copy is stale. Those orders are queued for upload once.
 - **Where:** `src/database/queries.js:437-505` (`recordHisabPayment`), `:455` (cap), `:466-487` (lump-sum allocation), `:507-526` (`getCustomerHisabLedger`)
 - **Problem:** `laundry_orders.paid_amount` is a stored running total that each device updates and uploads as part of the whole row.
   - When two devices record payments on the same order, the last upload wins, and one payment no longer counts toward the order.
@@ -152,7 +154,7 @@ Manual, needs a Supabase project: apply `supabase/migrations/003_server_timestam
   - An overpayment becomes credit, and a new order consumes that credit.
   - Deleting a paid order moves its payment to the next unpaid order.
   - A lump sum is allocated oldest first.
-- **Files:** `src/database/queries.js`, `src/services/sync.js`, `src/screens/HisabScreen.js`, `test/ledger.test.js`
+- **Files:** `src/database/queries.js`, `src/services/sync.js`, `src/screens/HisabScreen.js`, `test/ledger.test.mjs`
 - **Effort:** medium
 
 ### W-6 · high · duplicates — Approving a QR drop-off can create two orders

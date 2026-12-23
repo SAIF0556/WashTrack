@@ -9,6 +9,7 @@ import {
   getOutboxItems,
   getShopSettings,
   markOutboxError,
+  recomputeCustomerAllocationsTx,
   removeOutboxItem,
   saveShopSettingsTx,
   setMetaTx,
@@ -350,16 +351,24 @@ export const pullFromCloud = async (shopId) => {
       await saveShopSettingsTx(db, toLocalShop(remoteShop), { enqueue: false });
     }
 
+    const touchedCustomers = new Set();
     for (const { table, upsert } of PULL_TABLES) {
       const rows = remoteRows[table];
       const pending = await getPendingRecordSet(db, table);
       for (const row of rows) {
         if (pending.has(row.id)) continue;
         await upsert(db, row);
+        if (row.customer_id) touchedCustomers.add(row.customer_id);
         pulled += 1;
       }
       // Rows arrive ordered by updated_at, so the last one is the newest.
       if (rows.length) await setMetaTx(db, cursorKey(shopId, table), rows[rows.length - 1].updated_at);
+    }
+
+    // Order balances are derived from payments; rebuild them for every
+    // customer whose orders or payments just changed.
+    for (const customerId of touchedCustomers) {
+      await recomputeCustomerAllocationsTx(db, customerId);
     }
 
     // Only used for the "Last synced" label.
