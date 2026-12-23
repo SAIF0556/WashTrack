@@ -35,7 +35,8 @@ export const enqueueSync = async (tableName, recordId, payload, operation = 'ups
        operation = excluded.operation,
        payload = excluded.payload,
        last_error = NULL,
-       created_at = excluded.created_at`,
+       created_at = excluded.created_at,
+       version = sync_outbox.version + 1`,
     [id, tableName, recordId, operation, JSON.stringify(payload), nowIso()]
   );
 };
@@ -51,16 +52,21 @@ export const getOutboxItems = async () => {
   return db.getAllAsync(`SELECT * FROM sync_outbox ORDER BY created_at ASC`);
 };
 
-export const removeOutboxItem = async (id) => {
+/**
+ * Removes an uploaded outbox item, but only if it still holds the payload that
+ * was uploaded. If the record was edited (re-enqueued) while the upload was in
+ * flight, its version has moved on and the newer payload stays queued.
+ */
+export const removeOutboxItem = async (id, version) => {
   const db = getDB();
-  await db.runAsync(`DELETE FROM sync_outbox WHERE id = ?`, [id]);
+  await db.runAsync(`DELETE FROM sync_outbox WHERE id = ? AND version = ?`, [id, version]);
 };
 
-export const markOutboxError = async (id, errorMessage) => {
+export const markOutboxError = async (id, version, errorMessage) => {
   const db = getDB();
   await db.runAsync(
-    `UPDATE sync_outbox SET retry_count = retry_count + 1, last_error = ? WHERE id = ?`,
-    [String(errorMessage || 'Sync error').slice(0, 300), id]
+    `UPDATE sync_outbox SET retry_count = retry_count + 1, last_error = ? WHERE id = ? AND version = ?`,
+    [String(errorMessage || 'Sync error').slice(0, 300), id, version]
   );
 };
 

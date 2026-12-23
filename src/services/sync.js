@@ -152,14 +152,14 @@ export const flushOutbox = async () => {
 
       if (error) {
         errors += 1;
-        await markOutboxError(item.id, error.message);
+        await markOutboxError(item.id, item.version, error.message);
       } else {
         pushed += 1;
-        await removeOutboxItem(item.id);
+        await removeOutboxItem(item.id, item.version);
       }
     } catch (err) {
       errors += 1;
-      await markOutboxError(item.id, err?.message || 'Unknown sync error');
+      await markOutboxError(item.id, item.version, err?.message || 'Unknown sync error');
     }
   }
 

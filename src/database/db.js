@@ -110,7 +110,8 @@ export const initDB = async () => {
         payload TEXT NOT NULL,
         retry_count INTEGER DEFAULT 0,
         last_error TEXT,
-        created_at TEXT NOT NULL
+        created_at TEXT NOT NULL,
+        version INTEGER NOT NULL DEFAULT 0
       );
     `);
 
@@ -137,6 +138,9 @@ export const initDB = async () => {
     await ensureColumn(db, 'laundry_orders', 'source', "TEXT DEFAULT 'manual'");
     await ensureColumn(db, 'laundry_orders', 'updated_at', 'TEXT');
     await ensureColumn(db, 'laundry_orders', 'deleted_at', 'TEXT');
+
+    // Bumped on every re-enqueue so an upload only clears the payload it sent
+    await ensureColumn(db, 'sync_outbox', 'version', 'INTEGER NOT NULL DEFAULT 0');
 
     // Seed default local shop_settings row if empty
     const existingShop = await db.getFirstAsync(`SELECT * FROM shop_settings LIMIT 1;`);

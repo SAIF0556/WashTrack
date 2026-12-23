@@ -62,7 +62,7 @@ Manual, needs a Supabase project: apply `supabase/migrations/003_server_timestam
 - **Effort:** medium
 
 ### W-1 · high · data loss — Outbox deletes edits made while an upload is in flight
-- **Status:** Planned
+- **Status:** Done. Covered by `test/outbox.test.mjs`; both tests failed before the change.
 - **Where:** `src/database/queries.js:28-41` (`enqueueSync`), `src/services/sync.js:146-164` (`flushOutbox`), `src/database/db.js:104-120` (`sync_outbox` table)
 - **Problem:** re-enqueueing a record updates the existing outbox row in place (`ON CONFLICT(table_name, record_id) DO UPDATE SET payload = …`) and keeps its `id`. `flushOutbox` reads the row and uploads it. If the record is edited while the upload is in flight, the newer payload lands in the same row. After the upload succeeds, `removeOutboxItem(item.id)` deletes that row, including the unsent newer payload. The next pull then overwrites the local edit with the older server copy.
 - **Impact:** for example, saving an order and marking it paid within one slow upload loses the "paid" change with no error.
@@ -72,7 +72,7 @@ Manual, needs a Supabase project: apply `supabase/migrations/003_server_timestam
   - `flushOutbox` deletes with `WHERE id = ? AND version = ?`, using the version it read.
   - The same check applies to `markOutboxError`, so a stale error is not attached to a newer payload.
 - **Test:** read the outbox, re-enqueue the same record, run the removal for the old version, and assert that the row and its new payload remain. Also an end-to-end version: the fake upsert triggers an edit mid-flight, and after `flushOutbox` the outbox still holds the edit.
-- **Files:** `src/database/db.js`, `src/database/queries.js`, `src/services/sync.js`, `test/outbox.test.js`
+- **Files:** `src/database/db.js`, `src/database/queries.js`, `src/services/sync.js`, `test/outbox.test.mjs`
 - **Effort:** small
 
 ### W-2 · high · data integrity — Multi-step local writes are not atomic
