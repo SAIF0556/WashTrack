@@ -12,6 +12,8 @@ import QRCode from 'react-native-qrcode-svg';
 import { colors, typography } from '../theme';
 import { useAuth } from '../context/AuthContext';
 import { WEB_BASE_URL } from '../lib/supabase';
+import { confirmAsync } from '../lib/confirm';
+import { getPendingOutboxCount } from '../database/queries';
 import Card from '../components/Card';
 import Input from '../components/Input';
 import Button from '../components/Button';
@@ -108,6 +110,27 @@ export default function ShopSettingsScreen({ navigation }) {
     }
   };
 
+  const handleSignOut = async () => {
+    // Signing out erases this phone's copy, so upload what we can first.
+    if (isOnline) await syncNow();
+    const unsent = await getPendingOutboxCount();
+    if (unsent > 0) {
+      const confirmed = await confirmAsync({
+        title: 'Sign Out?',
+        message: `${unsent} change${unsent === 1 ? " hasn't" : "s haven't"} been uploaded yet and will be removed from this phone if you sign out now.`,
+        confirmLabel: 'Sign Out Anyway',
+        destructive: true,
+      });
+      if (!confirmed) return;
+    }
+    try {
+      await signOut();
+    } catch (error) {
+      console.error(error);
+      Alert.alert('Sign Out', 'Could not sign out. Please try again.');
+    }
+  };
+
   const handleGoogleConnect = async () => {
     try {
       await signInWithGoogle();
@@ -150,7 +173,7 @@ export default function ShopSettingsScreen({ navigation }) {
                 title="Sign Out"
                 type="danger"
                 style={{ flex: 0.48 }}
-                onPress={signOut}
+                onPress={handleSignOut}
               />
             </View>
           </View>
