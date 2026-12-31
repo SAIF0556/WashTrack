@@ -77,6 +77,14 @@ npm run ios
 npm run web
 ```
 
+### Running Tests
+
+The data layer (local SQLite, sync outbox, pull, payment ledger) has a dependency-free test suite that uses Node's built-in test runner and `node:sqlite` (Node 22.13 or newer):
+
+```bash
+npm test
+```
+
 ## Project Structure
 
 ```text

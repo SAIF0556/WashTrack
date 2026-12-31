@@ -11,11 +11,13 @@ import {
   getShopSettings,
   saveShopSettings,
   setMeta,
+  wipeLocalData,
 } from '../database/queries';
 import {
   ensureCloudShopForUser,
   fetchPendingDropoffs,
   syncAll,
+  waitForSyncIdle,
 } from '../services/sync';
 
 WebBrowser.maybeCompleteAuthSession();
@@ -58,6 +60,9 @@ export function AuthProvider({ children }) {
   const [pendingOutboxCount, setPendingOutboxCount] = useState(0);
   const [pendingDropoffCount, setPendingDropoffCount] = useState(0);
   const [syncError, setSyncError] = useState(null);
+  // Shown on the Login screen, e.g. when another account's unsent changes are
+  // still on this phone.
+  const [authError, setAuthError] = useState(null);
 
   const refreshLocalMeta = useCallback(async () => {
     const [count, currentShop] = await Promise.all([
@@ -85,6 +90,15 @@ export function AuthProvider({ children }) {
     }
   }, []);
 
+  // Another account's unsent changes are on this phone: sign the new account
+  // back out (keeping the data) and explain on the Login screen.
+  const handleAccountMismatch = useCallback(async (err) => {
+    if (supabase) await supabase.auth.signOut({ scope: 'local' });
+    setSession(null);
+    setAuthError(err.message);
+    await refreshLocalMeta();
+  }, [refreshLocalMeta]);
+
   const syncNow = useCallback(async (overrideShop = null) => {
     const activeShop = overrideShop || shop || (await getShopSettings());
     if (!supabase || !session?.user || !isOnline) {
@@ -95,7 +109,11 @@ export function AuthProvider({ children }) {
     setSyncError(null);
     try {
       let resolvedShop = activeShop;
-      if (!resolvedShop?.id || resolvedShop.id === 'local-shop') {
+      if (
+        !resolvedShop?.id ||
+        resolvedShop.id === 'local-shop' ||
+        resolvedShop.owner_id !== session.user.id
+      ) {
         resolvedShop = await ensureCloudShopForUser(session.user);
         setShop(resolvedShop);
       }
@@ -105,13 +123,17 @@ export function AuthProvider({ children }) {
       await refreshDropoffBadge(resolvedShop);
       return res;
     } catch (err) {
+      if (err?.code === 'ACCOUNT_MISMATCH') {
+        await handleAccountMismatch(err);
+        return null;
+      }
       setSyncError(err?.message || 'Sync paused until connection stabilizes');
       await refreshLocalMeta();
       return null;
     } finally {
       setIsSyncing(false);
     }
-  }, [shop, session, isOnline, refreshLocalMeta, refreshDropoffBadge]);
+  }, [shop, session, isOnline, refreshLocalMeta, refreshDropoffBadge, handleAccountMismatch]);
 
   // Bootstrap local shop, offline preference, and Supabase auth session
   useEffect(() => {
@@ -193,10 +215,16 @@ export function AuthProvider({ children }) {
       try {
         const syncedShop = await ensureCloudShopForUser(session.user);
         if (cancelled) return;
+        setAuthError(null);
         setShop(syncedShop);
         await syncNow(syncedShop);
       } catch (err) {
-        if (!cancelled) setSyncError(err?.message || 'Cloud link pending');
+        if (cancelled) return;
+        if (err?.code === 'ACCOUNT_MISMATCH') {
+          await handleAccountMismatch(err);
+        } else {
+          setSyncError(err?.message || 'Cloud link pending');
+        }
       }
     };
 
@@ -321,13 +349,34 @@ export function AuthProvider({ children }) {
     setOfflineMode(true);
   };
 
+  /**
+   * Signs out and erases this phone's copy of the shop's data, so the next
+   * person to sign in never sees it. Callers confirm first when changes are
+   * still unsent (see ShopSettingsScreen). `scope: 'local'` clears the stored
+   * session before any network call, so this also works offline.
+   */
   const signOut = async () => {
     if (supabase && session) {
-      await supabase.auth.signOut();
+      await supabase.auth.signOut({ scope: 'local' });
     }
     setSession(null);
     setOfflineMode(false);
-    await setMeta('offline_mode_enabled', 'false');
+    await waitForSyncIdle();
+    await wipeLocalData();
+    setLastSyncedAt(null);
+    setSyncError(null);
+    setPendingDropoffCount(0);
+    await refreshLocalMeta();
+  };
+
+  /** Erases this phone's data after an ACCOUNT_MISMATCH, so a new account can sign in. */
+  const eraseLocalData = async () => {
+    await waitForSyncIdle();
+    await wipeLocalData();
+    setAuthError(null);
+    setLastSyncedAt(null);
+    setSyncError(null);
+    await refreshLocalMeta();
   };
 
   const updateShopSettings = async (updates) => {
@@ -377,9 +426,11 @@ export function AuthProvider({ children }) {
         pendingOutboxCount,
         pendingDropoffCount,
         syncError,
+        authError,
         signInWithGoogle,
         continueOfflineMode,
         signOut,
+        eraseLocalData,
         syncNow,
         refreshLocalMeta,
         refreshDropoffBadge,

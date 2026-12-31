@@ -123,6 +123,8 @@ export default function HisabScreen() {
             >
               <Text style={styles.settleBtnText}>Settle ₹{item.balance_due}</Text>
             </TouchableOpacity>
+          ) : item.credit > 0 ? (
+            <Badge label={`Credit ₹${item.credit}`} type="primary" />
           ) : (
             <Badge label="SETTLED" type="success" />
           )}

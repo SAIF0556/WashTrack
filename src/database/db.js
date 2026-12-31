@@ -110,7 +110,8 @@ export const initDB = async () => {
         payload TEXT NOT NULL,
         retry_count INTEGER DEFAULT 0,
         last_error TEXT,
-        created_at TEXT NOT NULL
+        created_at TEXT NOT NULL,
+        version INTEGER NOT NULL DEFAULT 0
       );
     `);
 
@@ -138,6 +139,9 @@ export const initDB = async () => {
     await ensureColumn(db, 'laundry_orders', 'updated_at', 'TEXT');
     await ensureColumn(db, 'laundry_orders', 'deleted_at', 'TEXT');
 
+    // Bumped on every re-enqueue so an upload only clears the payload it sent
+    await ensureColumn(db, 'sync_outbox', 'version', 'INTEGER NOT NULL DEFAULT 0');
+
     // Seed default local shop_settings row if empty
     const existingShop = await db.getFirstAsync(`SELECT * FROM shop_settings LIMIT 1;`);
     if (!existingShop) {
@@ -161,4 +165,33 @@ export const getDB = () => {
     throw new Error('Database not initialized. Call initDB first.');
   }
   return db;
+};
+
+let writeQueue = Promise.resolve();
+
+/**
+ * Runs `task(db)` inside one SQLite transaction and resolves with its result.
+ *
+ * Every local write goes through here. Writers are queued one after another so
+ * two of them never try to open nested transactions on the shared connection,
+ * and a failure part-way through rolls the whole unit back (for example an
+ * order saved locally but never queued for upload).
+ *
+ * Never call this from inside a task: the queue would wait on itself. Code that
+ * runs inside a task uses the `db` it is given (the `...Tx` helpers).
+ */
+export const withWriteTransaction = (task) => {
+  const run = writeQueue.then(async () => {
+    const database = getDB();
+    let result;
+    await database.withTransactionAsync(async () => {
+      result = await task(database);
+    });
+    return result;
+  });
+  writeQueue = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
 };
